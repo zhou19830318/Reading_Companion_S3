@@ -16,42 +16,34 @@
 #include "CrossPointSettings.h"
 #include "CrossPointState.h"
 #include "MappedInputManager.h"
-#include "OpdsServerStore.h"
 #include "RecentBooksStore.h"
-#include "ReviewStore.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
 
 void HomeActivity::buildMenu() {
-  gridLabels = {tr(STR_BROWSE_FILES),
-                tr(STR_MENU_RECENT_BOOKS),
-                reviewLabel.empty() ? tr(STR_REVIEW_TODAY) : reviewLabel,
-                tr(STR_CALENDAR),
-                tr(STR_READING_STATS),
-                tr(STR_READING_PLANS),
-                tr(STR_MARKETS),
-                tr(STR_VOICE),
-                tr(STR_FILE_TRANSFER),
-                tr(STR_PIGEON),
-                tr(STR_SETTINGS_TITLE)};
+  gridLabels = {tr(STR_BROWSE_FILES),  tr(STR_MENU_RECENT_BOOKS), tr(STR_REVIEW_TODAY), tr(STR_CALENDAR),
+                tr(STR_READING_STATS), tr(STR_READING_PLANS),     tr(STR_MARKETS),      tr(STR_VOICE)};
   // 万年历 reuses the clock tile: a dedicated bitmap would have to be authored
   // for every theme, and the clock already means "date/time" in this UI.
   // 阅读计划 reuses the bookmark icon (a plan is a book plus a deadline).
-  gridIcons = {Folder,         Recent, Review,   UIIcon::Recent, UIIcon::Book, Bookmark,
-               UIIcon::Market, Mic,    Transfer, PigeonChat,     Settings};
+  gridIcons = {Folder, Recent, Review, UIIcon::Recent, UIIcon::Book, Bookmark, UIIcon::Market, Mic};
 
-  if (hasOpdsServers) {
-    gridLabels.insert(gridLabels.begin() + 2, tr(STR_OPDS_BROWSER));
-    gridIcons.insert(gridIcons.begin() + 2, Library);
-  }
-}
+  // Room for the full 4 x 3 grid before the tail is appended, so the vectors do
+  // not reallocate (and copy every std::string) on each push_back.
+  gridLabels.reserve(12);
+  gridIcons.reserve(12);
 
-int HomeActivity::gridColumnsFor(const int tileCount, const int gridHeight, const ThemeMetrics& metrics) {
-  if (tileCount <= 9) return GRID_COLUMNS;
-  const int rows = (tileCount + GRID_COLUMNS - 1) / GRID_COLUMNS;
-  const int tileH = metrics.menuRowHeight + 32;  // same formula as drawHomeIconGrid
-  const int needed = rows * tileH + (rows - 1) * metrics.menuSpacing;
-  return needed > gridHeight ? 4 : GRID_COLUMNS;
+  // 多媒体 only exists where the MAX98357A does. Other targets keep 11 tiles.
+#if defined(ONEPAGE_S3)
+  gridLabels.push_back(tr(STR_MULTIMEDIA));
+  gridIcons.push_back(UIIcon::Media);
+#endif
+  gridLabels.push_back(tr(STR_FILE_TRANSFER));
+  gridIcons.push_back(Transfer);
+  gridLabels.push_back(tr(STR_PIGEON));
+  gridIcons.push_back(PigeonChat);
+  gridLabels.push_back(tr(STR_SETTINGS_TITLE));
+  gridIcons.push_back(Settings);
 }
 
 void HomeActivity::loadRecentBooks(int maxBooks) {
@@ -134,20 +126,18 @@ void HomeActivity::loadRecentCovers(int coverHeight) {
 void HomeActivity::onEnter() {
   Activity::onEnter();
 
-  hasOpdsServers = OPDS_STORE.hasServers();
-  uint32_t reviewCheckedAt = 0;
-  int32_t cachedDue = 0;
-  if (Learning::ReviewStore::loadDue(cachedDue, reviewCheckedAt)) reviewDue = cachedDue;
-
   const auto& metrics = UITheme::getInstance().getMetrics();
   loadRecentBooks(metrics.homeRecentBooksCount);
-
-  reviewLabel = tr(STR_REVIEW_TODAY);
-  if (reviewDue >= 0) reviewLabel += " " + std::to_string(reviewDue);
   buildMenu();
 
-  // Focus space: 0 = preview card, 1.. = grid tiles.
-  selectorIndex = initialMenuItem == HomeMenuItem::NONE ? 0 : 1 + menuItemToIndex(initialMenuItem, hasOpdsServers);
+  // Focus space: 0 = preview card, 1.. = grid tiles. Landscape has no cover
+  // card, so focus must start on the first tile instead of an invisible card.
+  const bool coverVisible = renderer.getScreenWidth() <= renderer.getScreenHeight();
+  if (initialMenuItem != HomeMenuItem::NONE) {
+    selectorIndex = 1 + menuItemToIndex(initialMenuItem);
+  } else {
+    selectorIndex = coverVisible ? 0 : 1;
+  }
   previewIndex = 0;
 
   // Trigger first update
@@ -197,41 +187,39 @@ void HomeActivity::freeCoverBuffer() {
   coverBufferStored = false;
 }
 
-void HomeActivity::loop() {
+void HomeActivity::moveFocus(const int dir) {
   const int tileCount = static_cast<int>(gridLabels.size());
+  const bool coverVisible = renderer.getScreenWidth() <= renderer.getScreenHeight();
+  const int minIndex = coverVisible ? 0 : 1;
+  // Focus ring: preview(0) -> tile 1..N -> preview. Down/Right move forward,
+  // Up/Left backward. Landscape hides the preview card, so the ring wraps over
+  // the tiles only.
+  int next = selectorIndex + dir;
+  if (next < minIndex) next = tileCount;
+  if (next > tileCount) next = minIndex;
+  if (next == selectorIndex) return;
+  selectorIndex = next;
+  requestUpdate();
+}
+
+void HomeActivity::loop() {
   const int bookCount = static_cast<int>(recentBooks.size());
 
-  const bool up = mappedInput.wasPressed(MappedInputManager::Button::Up);
-  const bool down = mappedInput.wasPressed(MappedInputManager::Button::Down);
-  const bool left = mappedInput.wasPressed(MappedInputManager::Button::Left);
-  const bool right = mappedInput.wasPressed(MappedInputManager::Button::Right);
-  if (up || down || left || right) {
-    const int dir = (down || right) ? 1 : -1;
-    // Focus ring: preview(0) -> tile 1..N -> preview. All four direction
-    // keys step one item at a time; Down/Right forward, Up/Left backward.
-    if (selectorIndex == 0) {
-      selectorIndex = dir > 0 ? 1 : tileCount;
-    } else {
-      const int next = selectorIndex + dir;
-      selectorIndex = (next < 1 || next > tileCount) ? 0 : next;
-    }
-    requestUpdate();
-    return;
-  }
+  buttonNavigator.onPressAndContinuous({MappedInputManager::Button::Up}, [this] { moveFocus(-1); });
+  buttonNavigator.onPressAndContinuous({MappedInputManager::Button::Down}, [this] { moveFocus(1); });
+  buttonNavigator.onPressAndContinuous({MappedInputManager::Button::Left}, [this] { moveFocus(-1); });
+  buttonNavigator.onPressAndContinuous({MappedInputManager::Button::Right}, [this] { moveFocus(1); });
 
   if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
     if (selectorIndex == 0) {
       if (bookCount > 0) onSelectBook(recentBooks[previewIndex].path);
     } else {
-      switch (indexToMenuItem(selectorIndex - 1, hasOpdsServers)) {
+      switch (indexToMenuItem(selectorIndex - 1)) {
         case HomeMenuItem::FILE_BROWSER:
           onFileBrowserOpen();
           break;
         case HomeMenuItem::RECENTS:
           onRecentsOpen();
-          break;
-        case HomeMenuItem::OPDS_BROWSER:
-          onOpdsBrowserOpen();
           break;
         case HomeMenuItem::REVIEW:
           onReviewOpen();
@@ -250,6 +238,9 @@ void HomeActivity::loop() {
           break;
         case HomeMenuItem::VOICE:
           onVoiceOpen();
+          break;
+        case HomeMenuItem::MULTIMEDIA:
+          activityManager.goToMultimedia();
           break;
         case HomeMenuItem::FILE_TRANSFER:
           onFileTransferOpen();
@@ -272,8 +263,12 @@ void HomeActivity::render(RenderLock&&) {
   const auto pageWidth = renderer.getScreenWidth();
   const auto pageHeight = renderer.getScreenHeight();
 
+  // Landscape has no room for both the cover card and three full grid rows;
+  // dropping the card keeps all 12 tiles visible without scrolling or clipping.
+  const bool coverVisible = pageWidth <= pageHeight;
+
   renderer.clearScreen();
-  bool bufferRestored = coverBufferStored && restoreCoverBuffer();
+  bool bufferRestored = coverVisible && coverBufferStored && restoreCoverBuffer();
 
   // Themes with a home greeting banner (Baize) paint the whole header area and
   // tell us so; the rest keep the one-line header.
@@ -283,25 +278,28 @@ void HomeActivity::render(RenderLock&&) {
                    metrics.homeContinueReadingInMenu && !recentBooks.empty() ? recentBooks[0].title.c_str() : nullptr);
   }
 
-  // Record the tile rect so storeCoverBuffer (called from the theme) knows
-  // which sub-region of the framebuffer to snapshot. ~16 KB in Portrait
-  // instead of the 48 KB full framebuffer the previous bind captured.
-  coverRectX = 0;
-  coverRectY = metrics.homeTopPadding;
-  coverRectW = pageWidth;
-  coverRectH = metrics.homeCoverTileHeight;
+  if (coverVisible) {
+    // Record the tile rect so storeCoverBuffer (called from the theme) knows
+    // which sub-region of the framebuffer to snapshot. ~16 KB in Portrait
+    // instead of the 48 KB full framebuffer the previous bind captured.
+    coverRectX = 0;
+    coverRectY = metrics.homeTopPadding;
+    coverRectW = pageWidth;
+    coverRectH = metrics.homeCoverTileHeight;
 
-  GUI.drawRecentBookCover(renderer, Rect{0, metrics.homeTopPadding, pageWidth, metrics.homeCoverTileHeight},
-                          recentBooks, previewIndex, selectorIndex == 0, coverRendered, coverBufferStored,
-                          bufferRestored, std::bind(&HomeActivity::storeCoverBuffer, this));
+    GUI.drawRecentBookCover(renderer, Rect{0, metrics.homeTopPadding, pageWidth, metrics.homeCoverTileHeight},
+                            recentBooks, previewIndex, selectorIndex == 0, coverRendered, coverBufferStored,
+                            bufferRestored, std::bind(&HomeActivity::storeCoverBuffer, this));
+  } else {
+    coverRectH = 0;
+  }
 
-  const int gridY = metrics.homeTopPadding + metrics.homeCoverTileHeight + metrics.homeMenuTopOffset;
+  const int gridY = coverVisible ? metrics.homeTopPadding + metrics.homeCoverTileHeight + metrics.homeMenuTopOffset
+                                 : metrics.homeTopPadding + metrics.homeMenuTopOffset;
   const int gridH = pageHeight - gridY - metrics.buttonHintsHeight;
-  const int columns =
-      std::max(gridColumnsFor(static_cast<int>(gridLabels.size()), gridH, metrics), GUI.preferredHomeColumns());
   GUI.drawHomeIconGrid(
       renderer, Rect{0, gridY, pageWidth, gridH}, static_cast<int>(gridLabels.size()),
-      selectorIndex > 0 ? selectorIndex - 1 : -1, columns, [this](int index) { return gridLabels[index]; },
+      selectorIndex > 0 ? selectorIndex - 1 : -1, GRID_COLUMNS, [this](int index) { return gridLabels[index]; },
       [this](int index) { return gridIcons[index]; });
 
   const auto labels = mappedInput.mapLabels("", tr(STR_SELECT), tr(STR_DIR_UP), tr(STR_DIR_DOWN));
@@ -333,8 +331,6 @@ void HomeActivity::onRecentsOpen() { activityManager.goToRecentBooks(); }
 void HomeActivity::onSettingsOpen() { activityManager.goToSettings(); }
 
 void HomeActivity::onFileTransferOpen() { activityManager.goToFileTransfer(); }
-
-void HomeActivity::onOpdsBrowserOpen() { activityManager.goToBrowser(); }
 
 void HomeActivity::onReviewOpen() { activityManager.goToReview(); }
 

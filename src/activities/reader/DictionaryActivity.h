@@ -68,6 +68,7 @@ class DictionaryActivity final : public Activity {
   bool rowsBuilt_ = false;  // rows_ matches the current reply + text width
   int scrollLine_ = 0;
   int maxScroll_ = 0;  // recomputed each render from the wrapped rows
+  uint32_t scrollRepeatMs_ = 0;
 
   void beginLookup();
   void promptForWifi();

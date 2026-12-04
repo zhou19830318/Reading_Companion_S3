@@ -12,10 +12,13 @@
 
 #include <algorithm>
 #include <cstring>
+#include <ctime>
 #include <utility>
 
 #include "CrossPointSettings.h"
 #include "MappedInputManager.h"
+#include "ReviewStore.h"
+#include "WordBook.h"
 #include "activities/network/WifiSelectionActivity.h"
 #include "components/CompanionMascot.h"
 #include "components/CompanionUi.h"
@@ -218,22 +221,30 @@ void DictionaryActivity::loop() {
     return;
   }
 
-  // Card: side Up/Down (and the mirrored front pair) scroll the entry.
-  if (mappedInput.wasPressed(MappedInputManager::Button::Up) ||
-      mappedInput.wasPressed(MappedInputManager::Button::Left)) {
-    if (scrollLine_ > 0) {
-      scrollLine_--;
-      requestUpdate();
-    }
-    return;
-  }
-  if (mappedInput.wasPressed(MappedInputManager::Button::Down) ||
-      mappedInput.wasPressed(MappedInputManager::Button::Right)) {
-    if (scrollLine_ < maxScroll_) {
-      scrollLine_++;
-      requestUpdate();
-    }
-    return;
+  // Card: side Up/Down (and the mirrored front pair) scroll the entry. A held
+  // key repeats after 450 ms so a long definition does not need dozens of taps.
+  constexpr unsigned long REPEAT_DELAY_MS = 450;
+  constexpr unsigned long REPEAT_INTERVAL_MS = 120;
+  const unsigned long now = millis();
+  const bool repeatDue = mappedInput.getHeldTime() > REPEAT_DELAY_MS &&
+                         (scrollRepeatMs_ == 0 || now - scrollRepeatMs_ > REPEAT_INTERVAL_MS);
+  const bool upPressed = mappedInput.wasPressed(MappedInputManager::Button::Up) ||
+                         mappedInput.wasPressed(MappedInputManager::Button::Left);
+  const bool downPressed = mappedInput.wasPressed(MappedInputManager::Button::Down) ||
+                           mappedInput.wasPressed(MappedInputManager::Button::Right);
+  const bool upHeld =
+      mappedInput.isPressed(MappedInputManager::Button::Up) || mappedInput.isPressed(MappedInputManager::Button::Left);
+  const bool downHeld = mappedInput.isPressed(MappedInputManager::Button::Down) ||
+                        mappedInput.isPressed(MappedInputManager::Button::Right);
+
+  if ((upPressed || (upHeld && repeatDue)) && scrollLine_ > 0) {
+    --scrollLine_;
+    scrollRepeatMs_ = now;
+    requestUpdate();
+  } else if ((downPressed || (downHeld && repeatDue)) && scrollLine_ < maxScroll_) {
+    ++scrollLine_;
+    scrollRepeatMs_ = now;
+    requestUpdate();
   }
 }
 
@@ -304,6 +315,19 @@ void DictionaryActivity::beginLookup() {
     LOG_ERR("DICT", "reply truncated at %u bytes", static_cast<unsigned>(REPLY_CAP));
   }
   LOG_INF("DICT", "reply %u bytes (http %d)", static_cast<unsigned>(stats.responseBytes), stats.httpStatus);
+  // 中文生字 are collected automatically: every successful character lookup
+  // enters the shared word book and caches this card for offline review. The
+  // add is queued for the relay but never blocks the card. ASCII is excluded:
+  // an English miss falls back to this screen but belongs to the word card.
+  if (Learning::WordBookFormat::isHanziWord(charBuf_)) {
+    bool added = false;
+    if (!Learning::WordBook::add(charBuf_, static_cast<uint32_t>(time(nullptr)), added)) {
+      LOG_ERR("DICT", "wordbook add failed: %s", charBuf_);
+    }
+    if (!Learning::ReviewStore::saveCard(charBuf_, reply_.get())) {
+      LOG_DBG("DICT", "card cache write skipped: %s", charBuf_);
+    }
+  }
   rowsBuilt_ = false;
   scrollLine_ = 0;
   state_ = State::Card;

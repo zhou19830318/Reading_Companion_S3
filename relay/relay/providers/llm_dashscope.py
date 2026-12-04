@@ -14,6 +14,7 @@ import orjson
 
 from ..config import Settings
 from ..protocol import ErrorCode
+from . import pool
 from .base import AsrContract, LlmProvider, LlmUsage, ProviderError
 
 log = logging.getLogger("relay.llm.dashscope")
@@ -42,25 +43,18 @@ class DashScopeLlmProvider(LlmProvider):
     def __init__(self, settings: Settings):
         super().__init__()
         self.settings = settings
-        self._client: httpx.AsyncClient | None = None
 
     def _get_client(self) -> httpx.AsyncClient:
-        if self._client is None:
-            self._client = httpx.AsyncClient(
-                timeout=httpx.Timeout(
-                    connect=self.settings.asr_connect_timeout,
-                    read=self.settings.upstream_total_timeout,
-                    write=10.0,
-                    pool=5.0,
-                ),
-                limits=httpx.Limits(max_connections=4, max_keepalive_connections=2),
-            )
-        return self._client
+        # Shared keep-alive pool (providers/pool.py). A per-provider client paid
+        # a TLS handshake before every stream and dropped the connection after
+        # it — the largest fixed cost of a text round.
+        return pool.shared_client(self.settings)
 
     async def close(self) -> None:
-        if self._client is not None:
-            await self._client.aclose()
-            self._client = None
+        # The pool outlives the provider: keeping the connection warm is the
+        # point. The lifespan closes it at shutdown; /admin rebuilds it when
+        # the session limit changes.
+        return None
 
     async def stream(
         self,

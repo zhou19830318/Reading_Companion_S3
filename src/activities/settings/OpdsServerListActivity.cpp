@@ -33,11 +33,8 @@ void OpdsServerListActivity::onExit() { Activity::onExit(); }
 
 void OpdsServerListActivity::loop() {
   if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
-    if (pickerMode) {
-      activityManager.goHome(HomeMenuItem::OPDS_BROWSER);
-    } else {
-      finish();
-    }
+    // Picker is pushed from the file browser, so finish() returns there.
+    finish();
     return;
   }
 
@@ -68,7 +65,9 @@ void OpdsServerListActivity::handleSelection() {
     if (selectedIndex < serverCount) {
       const auto* server = OPDS_STORE.getServer(static_cast<size_t>(selectedIndex));
       if (server) {
-        activityManager.replaceActivity(std::make_unique<OpdsBookBrowserActivity>(renderer, mappedInput, *server));
+        // Keep the file browser underneath; only the picker is replaced.
+        activityManager.replaceCurrentActivity(
+            std::make_unique<OpdsBookBrowserActivity>(renderer, mappedInput, *server));
       }
     }
     return;

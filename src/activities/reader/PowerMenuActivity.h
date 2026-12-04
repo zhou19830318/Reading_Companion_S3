@@ -1,6 +1,7 @@
 #pragma once
 
 #include "activities/Activity.h"
+#include "util/ButtonNavigator.h"
 
 // Short-Power quick-action chooser (SETTINGS.shortPwrBtn == VOICE_NOTE):
 // pictorial cards — the AI study-buddy question screen, the voice bookmark,
@@ -26,5 +27,6 @@ class PowerMenuActivity final : public Activity {
   void render(RenderLock&& lock) override;
 
  private:
+  ButtonNavigator buttonNavigator{120, 450};
   int selectedIndex = 0;
 };

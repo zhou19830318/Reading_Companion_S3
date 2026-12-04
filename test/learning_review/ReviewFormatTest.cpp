@@ -184,6 +184,12 @@ TEST(ReviewCardPath, BuildsOnlyForValidWords) {
   ASSERT_TRUE(Learning::ReviewFormat::cardPath(path, sizeof(path), "can't"));
   EXPECT_STREQ("/.crosspoint/learning/cards/can't.txt", path);
 
+  // Hanzi entries keep the cache path ASCII; the token itself is hashed.
+  ASSERT_TRUE(Learning::ReviewFormat::cardPath(path, sizeof(path), "\xE5\xAD\x97"));  // 字
+  EXPECT_EQ(std::strncmp(path, "/.crosspoint/learning/cards/h", 29), 0);
+  EXPECT_EQ(std::strstr(path, "\xE5\xAD\x97"), nullptr);
+  EXPECT_NE(std::strstr(path, ".txt"), nullptr);
+
   EXPECT_FALSE(Learning::ReviewFormat::cardPath(path, sizeof(path), "../etc/passwd"));
   EXPECT_FALSE(Learning::ReviewFormat::cardPath(path, sizeof(path), "two words"));
   EXPECT_FALSE(Learning::ReviewFormat::cardPath(path, 10, "abandon"));

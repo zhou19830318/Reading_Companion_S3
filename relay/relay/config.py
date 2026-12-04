@@ -28,6 +28,11 @@ class Settings(BaseSettings):
     # host is reached through a domain / TLS proxy). Empty = derive from the
     # detected LAN address and RELAY_PORT.
     relay_public_url: str = Field("", alias="RELAY_PUBLIC_URL")
+    # Runtime capacity overrides written by /admin (see runtime.py). Empty =
+    # "run/config" under the working directory. Production pins this to
+    # /opt/reading-companion-relay/run/config so the choice survives a release
+    # swap, like the other run/ directories.
+    relay_runtime_dir: str = Field("", alias="RELAY_RUNTIME_DIR")
 
     # --- device auth -------------------------------------------------------
     # Single shared device token (first version) OR a per-device map,
@@ -53,6 +58,12 @@ class Settings(BaseSettings):
     asr_language_hints: str = Field("zh,en", alias="ASR_LANGUAGE_HINTS")
     asr_chunk_ms: int = Field(100, alias="ASR_CHUNK_MS")
     asr_local_url: str = Field("http://127.0.0.1:18100/v1/asr", alias="ASR_LOCAL_URL")
+    # The ASR upstream's own concurrency limit: the DashScope account quota for
+    # the realtime model, or the worker count of a local SenseVoice service.
+    # The second ceiling on capacity: more sessions than it allows only produce
+    # rate-limited rounds. 0 = unknown, so /admin's recommendation is then
+    # bounded by the host alone.
+    asr_account_concurrency: int = Field(0, ge=0, le=256, alias="ASR_ACCOUNT_CONCURRENCY")
 
     llm_provider: str = Field("mock", alias="LLM_PROVIDER")  # mock | dashscope
     llm_model: str = Field("qwen-flash", alias="LLM_MODEL")
@@ -167,6 +178,13 @@ class Settings(BaseSettings):
     tts_enabled: bool = Field(True, alias="TTS_ENABLED")
     tts_voice_zh: str = Field("zh-CN-XiaoxiaoNeural", alias="TTS_VOICE_ZH")
     tts_voice_en: str = Field("en-US-AriaNeural", alias="TTS_VOICE_EN")
+    # edge-tts prosody, as the strings the service takes: a signed percentage
+    # for rate/volume and a signed Hertz offset for pitch. They are relative so
+    # the device keeps its own playback gain; /admin can tune them at runtime
+    # and they join the PCM cache key (different tuning, different audio).
+    tts_rate: str = Field("+0%", alias="TTS_RATE")
+    tts_volume: str = Field("+0%", alias="TTS_VOLUME")
+    tts_pitch: str = Field("+0Hz", alias="TTS_PITCH")
     tts_max_chars: int = Field(1200, ge=100, le=4000, alias="TTS_MAX_CHARS")
     # Characters per synthesis segment. Short segments start playing sooner;
     # the pipeline hides the joins, so this trades memory for first-audio
@@ -174,6 +192,10 @@ class Settings(BaseSettings):
     tts_segment_chars: int = Field(120, ge=20, le=400, alias="TTS_SEGMENT_CHARS")
     tts_timeout_s: float = Field(15.0, ge=3, le=60, alias="TTS_TIMEOUT_S")
     tts_max_concurrent: int = Field(4, ge=1, le=16, alias="TTS_MAX_CONCURRENT")
+    # Decoded 16 kHz PCM kept for segments already spoken, keyed by voice and
+    # text. Re-reading a page (or a second device opening the same card) would
+    # otherwise pay the edge-tts dial plus the MP3 decode again. 0 disables.
+    tts_cache_mb: int = Field(32, ge=0, le=512, alias="TTS_CACHE_MB")
 
     # --- text-to-image cards ------------------------------------------------
     # "mock" (default): draw a placeholder locally, no cloud call and no cost —
@@ -311,6 +333,13 @@ class Settings(BaseSettings):
         return v
 
     # ------------------------------------------------------------------ helpers
+    @property
+    def runtime_config_path(self) -> Path:
+        """Where /admin writes its capacity overrides (runtime.py)."""
+
+        base = Path(self.relay_runtime_dir) if self.relay_runtime_dir else Path("run/config")
+        return base / "runtime.json"
+
     @property
     def learning_db_path(self) -> Path:
         base = Path(self.relay_learning_dir) if self.relay_learning_dir else Path("run/learning")

@@ -11,6 +11,7 @@
 #include <esp_random.h>
 
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 #include <ctime>
 
@@ -21,11 +22,25 @@
 #include "ReviewStore.h"
 #include "WordBook.h"
 #include "activities/network/WifiSelectionActivity.h"
+#include "components/CardTextLayout.h"
 #include "components/CompanionUi.h"
+#include "components/PhoneticFont.h"
 #include "components/UITheme.h"
+
+namespace {
+// 【词】/【字】 — the relay echoes the canonical form on its own card line. The
+// review screen draws the word above the rule already, so both labels are
+// skipped instead of repeating it under the title.
+constexpr char WORD_LABEL[] = "\xE3\x80\x90\xE8\xAF\x8D\xE3\x80\x91";
+constexpr char HANZI_LABEL[] = "\xE3\x80\x90\xE5\xAD\x97\xE3\x80\x91";
+}  // namespace
 
 void ReviewActivity::onEnter() {
   Activity::onEnter();
+  tabInfos_.clear();
+  tabInfos_.reserve(2);
+  tabInfos_.push_back({tr(STR_REVIEW_HANZI), false});
+  tabInfos_.push_back({tr(STR_REVIEW_WORDS), false});
   WIFI_IDLE.arm();
   CLOUD_CFG.load();
   relayConfigured_ = SETTINGS.voiceRelayEnabled != 0 && CLOUD_CFG.relayUrl[0] != '\0' &&
@@ -59,11 +74,68 @@ void ReviewActivity::onExit() {
   voice_.stop();
   card_.reset();
   queue_.clear();
+  view_.clear();
   lines_.clear();
+  linePhonetic_.clear();
+  lineBold_.clear();
+  tabInfos_.clear();
   Activity::onExit();
 }
 
-const char* ReviewActivity::currentWord() const { return index_ < queue_.size() ? queue_[index_].word : ""; }
+const char* ReviewActivity::currentWord() const { return index_ < view_.size() ? queue_[view_[index_]].word : ""; }
+
+bool ReviewActivity::currentIsHanzi() const { return Learning::WordBookFormat::isHanziWord(currentWord()); }
+
+void ReviewActivity::rebuildView() {
+  view_.clear();
+  view_.reserve(queue_.size());
+  const bool wantHanzi = tab_ == Tab::Hanzi;
+  for (size_t i = 0; i < queue_.size(); ++i) {
+    if (Learning::WordBookFormat::isHanziWord(queue_[i].word) == wantHanzi) view_.push_back(i);
+  }
+  if (index_ >= view_.size()) index_ = 0;
+}
+
+void ReviewActivity::chooseInitialTab() {
+  bool hasHanzi = false;
+  bool hasWords = false;
+  for (const auto& entry : queue_) {
+    if (Learning::WordBookFormat::isHanziWord(entry.word)) {
+      hasHanzi = true;
+    } else {
+      hasWords = true;
+    }
+    if (hasHanzi && hasWords) break;
+  }
+  // A tab with due cards is the useful landing tab; fall back to 中文生字 when
+  // both are empty (the tab bar still lets the reader look at the other one).
+  tab_ = (!hasHanzi && hasWords) ? Tab::Words : Tab::Hanzi;
+  index_ = 0;
+  rebuildView();
+}
+
+void ReviewActivity::switchTab(const int delta) {
+  const Tab next = static_cast<Tab>((static_cast<int>(tab_) + delta + 2) % 2);
+  if (next == tab_) return;
+  tab_ = next;
+  voice_.stop();
+  index_ = 0;
+  scrollLine_ = 0;
+  maxScroll_ = 0;
+  cardReady_ = false;
+  cardAttempted_ = false;
+  linesBuilt_ = false;
+  lines_.clear();
+  linePhonetic_.clear();
+  lineBold_.clear();
+  rebuildView();
+  if (view_.empty()) {
+    state_ = State::Empty;
+  } else {
+    showFront();
+  }
+  requestUpdate();
+}
 
 void ReviewActivity::updateDueCache() {
   if (due_ >= 0 && !Learning::ReviewStore::saveDue(due_, static_cast<uint32_t>(time(nullptr)))) {
@@ -89,6 +161,7 @@ void ReviewActivity::loadCachedQueue() {
     // The badge mirrors reviewable words only, so it must fall with the filter.
     due_ = std::max(due_ - static_cast<int32_t>(dropped), static_cast<int32_t>(queue_.size()));
   }
+  chooseInitialTab();
   if (queue_.empty()) {
     state_ = State::Empty;
   } else {
@@ -153,10 +226,10 @@ void ReviewActivity::loadQueue() {
   const size_t dropped = dropRemovedWords();  // server drift (a removal still in
                                               // flight, or an add ack whose SD
                                               // rewrite failed) never reaches the screen
-  index_ = 0;
   // The badge must count what this screen can actually review: words the relay
   // queued from rows this book no longer has shrink it on the spot.
   due_ = std::max(due - static_cast<int32_t>(dropped), static_cast<int32_t>(queue_.size()));
+  chooseInitialTab();
   if (!Learning::ReviewStore::saveQueue(queue_.data(), queue_.size())) {
     LOG_ERR("REVIEW", "queue cache write failed");
   }
@@ -182,7 +255,6 @@ size_t ReviewActivity::dropRemovedWords() {
   const size_t dropped = static_cast<size_t>(std::distance(newEnd, queue_.end()));
   LOG_DBG("REVIEW", "dropped %u removed words from the queue", static_cast<unsigned>(dropped));
   queue_.erase(newEnd, queue_.end());
-  if (index_ >= queue_.size()) index_ = 0;
   return dropped;
 }
 
@@ -196,11 +268,11 @@ void ReviewActivity::showFront() {
   ratingChoice_ = 0;
   if (card_) card_[0] = '\0';
   // Hearing the word is the recall prompt; the gloss stays silent until reveal.
-  if (relayConfigured_) voice_.start(currentWord(), "en");
+  if (relayConfigured_) voice_.start(currentWord(), currentIsHanzi() ? "zh" : "en");
 }
 
 void ReviewActivity::reveal() {
-  if (!card_ || index_ >= queue_.size()) return;
+  if (!card_ || index_ >= view_.size()) return;
   {
     RenderLock lock(*this);
     cardReady_ = Learning::ReviewStore::loadCard(currentWord(), card_.get(), REPLY_CAP + 1) > 0;
@@ -220,9 +292,12 @@ void ReviewActivity::reveal() {
 void ReviewActivity::fetchCard() {
   bool truncated = false;
   VoiceRelay::ChatClient::Stats stats;
+  // Hanzi cards come from the dictionary prompt (pinyin, radical, meanings);
+  // the English word prompt would not produce a character entry.
+  const char* mode = currentIsHanzi() ? "dict" : "word";
   const auto result =
       VoiceRelay::ChatClient::ask(CLOUD_CFG.relayUrl, CLOUD_CFG.relayToken, CLOUD_CFG.relayDeviceId, currentWord(),
-                                  card_.get(), REPLY_CAP + 1, truncated, nullptr, 0, "word", &stats);
+                                  card_.get(), REPLY_CAP + 1, truncated, nullptr, 0, mode, &stats);
   cardReady_ = result == VoiceRelay::ChatClient::Result::Ok && card_[0] != '\0';
   if (cardReady_) {
     if (!Learning::ReviewStore::saveCard(currentWord(), card_.get())) {
@@ -248,11 +323,15 @@ void ReviewActivity::openRating(const int choice) {
 }
 
 void ReviewActivity::submitRating() {
-  if (index_ >= queue_.size()) return;
+  if (index_ >= view_.size()) return;
+  // The entry is erased from queue_ below, which invalidates currentWord();
+  // keep a copy for the status log.
+  char word[Learning::WordBookFormat::WORD_CAP];
+  snprintf(word, sizeof(word), "%s", currentWord());
   char eventId[Learning::ReviewFormat::EVENT_ID_CAP];
   VoiceRelay::formatRequestId(eventId, esp_random(), esp_random(), esp_random(), esp_random());
-  if (!Learning::ReviewStore::enqueue(currentWord(), static_cast<uint8_t>(ratingChoice_ + 1), eventId)) {
-    LOG_ERR("REVIEW", "rating queue write failed: %s", currentWord());
+  if (!Learning::ReviewStore::enqueue(word, static_cast<uint8_t>(ratingChoice_ + 1), eventId)) {
+    LOG_ERR("REVIEW", "rating queue write failed: %s", word);
     status_ = Status::SaveFailed;
     requestUpdate();
     return;
@@ -260,9 +339,10 @@ void ReviewActivity::submitRating() {
 
   {
     RenderLock lock(*this);
-    queue_.erase(queue_.begin() + static_cast<std::ptrdiff_t>(index_));
-    if (index_ >= queue_.size()) index_ = 0;
-    if (queue_.empty()) {
+    const size_t queueIndex = view_[index_];
+    queue_.erase(queue_.begin() + static_cast<std::ptrdiff_t>(queueIndex));
+    rebuildView();
+    if (view_.empty()) {
       state_ = State::Done;
     } else {
       showFront();
@@ -276,7 +356,11 @@ void ReviewActivity::submitRating() {
   }
 
   if (!relayConfigured_ || WiFi.status() != WL_CONNECTED) {
-    status_ = Status::SyncFailed;
+    // The rating is already in reviews.tsv; a powered-down radio is not a
+    // failed sync. Say "pending" instead of flashing an error the reader
+    // cannot act on, and let the next online session push it.
+    LOG_INF("REVIEW", "rating queued offline: %s", word);
+    status_ = Status::Pending;
     requestUpdate();
     return;
   }
@@ -290,11 +374,12 @@ void ReviewActivity::submitRating() {
 }
 
 void ReviewActivity::moveCard(const int delta) {
-  if (queue_.empty()) return;
+  if (view_.empty()) return;
   voice_.stop();  // before the render lock: start() below must not wait under it
-  const int count = static_cast<int>(queue_.size());
+  const int count = static_cast<int>(view_.size());
   {
     RenderLock lock(*this);
+    // Wrap like every other menu: Down on the last card returns to the first.
     index_ = static_cast<size_t>((static_cast<int>(index_) + delta + count) % count);
     showFront();
   }
@@ -308,21 +393,52 @@ void ReviewActivity::moveRating(const int delta) {
 
 void ReviewActivity::buildLines(const int fontId, const int textWidth) {
   lines_.clear();
+  linePhonetic_.clear();
+  lineBold_.clear();
   linesBuilt_ = true;
   builtFontId_ = fontId;
   builtWidth_ = textWidth;
   if (!cardReady_ || !card_) return;
 
+  const auto pushLine = [&](std::string text, const bool phonetic, const bool bold) {
+    lines_.push_back(std::move(text));
+    linePhonetic_.push_back(phonetic ? 1 : 0);
+    lineBold_.push_back(bold ? 1 : 0);
+  };
+
+  // Same 【label】 handling as the word card: the label owns its line and is
+  // drawn bold, while the payload goes through the numbered-sense / punctuation
+  // normaliser. The review card's own title already shows the word, so returned
+  // 【词】/【字】 lines would only duplicate it.
   const char* p = card_.get();
   while (*p != '\0') {
     const char* nl = strchr(p, '\n');
     const size_t len = nl != nullptr ? static_cast<size_t>(nl - p) : strlen(p);
-    std::string line(p, len);
-    if (line.empty()) {
-      lines_.emplace_back();
+    size_t begin = 0;
+    while (begin < len && (p[begin] == ' ' || p[begin] == '\t' || p[begin] == '\r')) ++begin;
+    size_t end = len;
+    while (end > begin && (p[end - 1] == ' ' || p[end - 1] == '\t' || p[end - 1] == '\r')) --end;
+
+    if (end > begin) {
+      std::string line(p + begin, end - begin);
+      std::string label;
+      std::string rest;
+      if (CardTextLayout::parseLabel(line, label, rest)) {
+        if (label != WORD_LABEL && label != HANZI_LABEL) {
+          pushLine(label, false, true);
+          if (!rest.empty()) {
+            const bool phonetic = label == PHONETIC_LABEL;
+            const int contentFont = phonetic ? IPA_FONT_ID : fontId;
+            auto wrapped = CardTextLayout::wrap(renderer, contentFont, rest, textWidth);
+            for (auto& wrappedLine : wrapped) pushLine(std::move(wrappedLine), phonetic, false);
+          }
+        }
+      } else {
+        auto wrapped = CardTextLayout::wrap(renderer, fontId, line, textWidth);
+        for (auto& wrappedLine : wrapped) pushLine(std::move(wrappedLine), false, false);
+      }
     } else {
-      auto wrapped = renderer.wrappedText(fontId, line.c_str(), textWidth, MAX_WRAP_LINES);
-      lines_.insert(lines_.end(), std::make_move_iterator(wrapped.begin()), std::make_move_iterator(wrapped.end()));
+      pushLine(std::string(), false, false);
     }
     if (nl == nullptr) break;
     p = nl + 1;
@@ -346,6 +462,19 @@ void ReviewActivity::loop() {
       finish();
     }
     return;
+  }
+
+  // Tab switching is available on every settled layer except the rating sheet,
+  // where Left/Right must not throw away an unsubmitted choice.
+  if (state_ == State::Front || state_ == State::Back || state_ == State::Empty || state_ == State::Done) {
+    if (mappedInput.wasReleased(MappedInputManager::Button::Left)) {
+      switchTab(-1);
+      return;
+    }
+    if (mappedInput.wasReleased(MappedInputManager::Button::Right)) {
+      switchTab(1);
+      return;
+    }
   }
 
   switch (state_) {
@@ -389,21 +518,36 @@ void ReviewActivity::loop() {
         moveCard(1);
       }
       break;
-    case State::Back:
+    case State::Back: {
       if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
         openRating(0);
-      } else if ((mappedInput.wasReleased(MappedInputManager::Button::Up) ||
-                  mappedInput.wasReleased(MappedInputManager::Button::PageBack)) &&
-                 scrollLine_ > 0) {
+        break;
+      }
+      // The card can be many lines; holding a side key repeats the scroll.
+      constexpr unsigned long REPEAT_DELAY_MS = 450;
+      constexpr unsigned long REPEAT_INTERVAL_MS = 120;
+      const unsigned long now = millis();
+      const bool repeatDue = mappedInput.getHeldTime() > REPEAT_DELAY_MS &&
+                             (scrollRepeatMs_ == 0 || now - scrollRepeatMs_ > REPEAT_INTERVAL_MS);
+      const bool upActive = mappedInput.isPressed(MappedInputManager::Button::Up) ||
+                            mappedInput.isPressed(MappedInputManager::Button::PageBack);
+      const bool downActive = mappedInput.isPressed(MappedInputManager::Button::Down) ||
+                              mappedInput.isPressed(MappedInputManager::Button::PageForward);
+      const bool upPressed = mappedInput.wasPressed(MappedInputManager::Button::Up) ||
+                             mappedInput.wasPressed(MappedInputManager::Button::PageBack);
+      const bool downPressed = mappedInput.wasPressed(MappedInputManager::Button::Down) ||
+                               mappedInput.wasPressed(MappedInputManager::Button::PageForward);
+      if ((upPressed || (upActive && repeatDue)) && scrollLine_ > 0) {
         --scrollLine_;
+        scrollRepeatMs_ = now;
         requestUpdate();
-      } else if ((mappedInput.wasReleased(MappedInputManager::Button::Down) ||
-                  mappedInput.wasReleased(MappedInputManager::Button::PageForward)) &&
-                 scrollLine_ < maxScroll_) {
+      } else if ((downPressed || (downActive && repeatDue)) && scrollLine_ < maxScroll_) {
         ++scrollLine_;
+        scrollRepeatMs_ = now;
         requestUpdate();
       }
       break;
+    }
     case State::Rating:
       if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
         submitRating();
@@ -428,18 +572,24 @@ void ReviewActivity::render(RenderLock&&) {
   const int left = safe.x + metrics.contentSidePadding;
   const int right = safe.x + safe.width - metrics.contentSidePadding;
   const int textWidth = right - left;
-  const int contentTop = metrics.topPadding + metrics.headerHeight + metrics.verticalSpacing;
   const int lineH = renderer.getLineHeight(bodyFont);
-  const int bodyTop = contentTop + 12;  // clears the session progress bar
 
   char title[80];
-  if (!queue_.empty() && index_ < queue_.size()) {
+  if (index_ < view_.size()) {
     snprintf(title, sizeof(title), "%s %u / %u", tr(STR_REVIEW_TODAY), static_cast<unsigned>(index_ + 1),
-             static_cast<unsigned>(queue_.size()));
+             static_cast<unsigned>(view_.size()));
   } else {
     snprintf(title, sizeof(title), "%s", tr(STR_REVIEW_TODAY));
   }
   GUI.drawHeader(renderer, Rect{0, metrics.topPadding, renderer.getScreenWidth(), metrics.headerHeight}, title);
+
+  const int tabTop = metrics.topPadding + metrics.headerHeight;
+  tabInfos_[0].selected = tab_ == Tab::Hanzi;
+  tabInfos_[1].selected = tab_ == Tab::Words;
+  GUI.drawTabBar(renderer, Rect{0, tabTop, renderer.getScreenWidth(), metrics.tabBarHeight}, tabInfos_, false);
+
+  const int contentTop = tabTop + metrics.tabBarHeight + metrics.verticalSpacing;
+  const int bodyTop = contentTop + 12;  // clears the session progress bar
 
   const char* statusText = nullptr;
   switch (status_) {
@@ -451,6 +601,9 @@ void ReviewActivity::render(RenderLock&&) {
       break;
     case Status::Synced:
       statusText = tr(STR_WORD_SYNCED);
+      break;
+    case Status::Pending:
+      statusText = tr(STR_WORD_PENDING);
       break;
     case Status::SyncFailed:
       statusText = tr(STR_WORD_SYNC_FAILED);
@@ -464,12 +617,12 @@ void ReviewActivity::render(RenderLock&&) {
   const int statusH = statusText != nullptr ? lineH + 4 : 0;
   const int contentBottom = safe.y + safe.height - metrics.verticalSpacing - statusH;
 
-  // Session progress: a thin rule that fills with the queue position. It is
-  // the one persistent orientation cue on every review state.
-  if (!queue_.empty() && textWidth > 2) {
+  // Session progress for the active tab: a thin rule that fills with the card
+  // position. It is the one persistent orientation cue on every review state.
+  if (!view_.empty() && textWidth > 2) {
     renderer.drawRect(left, contentTop, textWidth, 4, true);
-    const size_t done = std::min(index_, queue_.size());
-    const int fillW = static_cast<int>((static_cast<uint64_t>(textWidth - 2) * done) / queue_.size());
+    const size_t done = std::min(index_, view_.size());
+    const int fillW = static_cast<int>((static_cast<uint64_t>(textWidth - 2) * done) / view_.size());
     if (fillW > 0) renderer.fillRect(left + 1, contentTop + 1, fillW, 2, true);
   }
 
@@ -535,13 +688,18 @@ void ReviewActivity::render(RenderLock&&) {
     } else {
       const int bodyWidth = textWidth - metrics.sideButtonHintsWidth;
       if (!linesBuilt_ || builtFontId_ != bodyFont || builtWidth_ != bodyWidth) buildLines(bodyFont, bodyWidth);
-      const int bodyLineH = lineH + 2;
+      // The IPA face may be taller than a small reader body; keep one line box
+      // that fits both so a phonetic row never overlaps its neighbour.
+      const int bodyLineH = std::max(lineH, renderer.getLineHeight(IPA_FONT_ID)) + 2;
       const int visibleLines = bodyLineH > 0 ? (contentBottom - bodyTextTop) / bodyLineH : 0;
       maxScroll_ = std::max(0, static_cast<int>(lines_.size()) - visibleLines);
       scrollLine_ = std::min(scrollLine_, maxScroll_);
       int y = bodyTextTop;
       for (size_t i = static_cast<size_t>(scrollLine_); i < lines_.size() && y <= contentBottom - bodyLineH; ++i) {
-        renderer.drawText(bodyFont, left, y, lines_[i].c_str(), true);
+        const bool phonetic = i < linePhonetic_.size() && linePhonetic_[i] != 0;
+        const bool bold = i < lineBold_.size() && lineBold_[i] != 0;
+        renderer.drawText(phonetic ? IPA_FONT_ID : bodyFont, left, y, lines_[i].c_str(), true,
+                          bold ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR);
         y += bodyLineH;
       }
     }
@@ -571,7 +729,10 @@ void ReviewActivity::render(RenderLock&&) {
     // Nothing failed here: the queue is simply empty and Confirm reloads it.
     confirm = tr(STR_REFRESH);
   }
-  const auto labels = mappedInput.mapLabels(tr(STR_BACK), confirm, "", "");
+  const bool tabsActive =
+      state_ == State::Front || state_ == State::Back || state_ == State::Empty || state_ == State::Done;
+  const auto labels = mappedInput.mapLabels(tr(STR_BACK), confirm, tabsActive ? tr(STR_DIR_LEFT) : "",
+                                            tabsActive ? tr(STR_DIR_RIGHT) : "");
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
   renderer.displayBuffer();
 }

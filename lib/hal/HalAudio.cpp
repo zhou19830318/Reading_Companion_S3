@@ -33,11 +33,14 @@ bool HalAudio::begin() {
 
   i2s_chan_handle_t tx = nullptr;
   i2s_chan_config_t chanCfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_1, I2S_ROLE_MASTER);
-  // 8 x 512 samples = 256 ms of slack at 16 kHz. TTS arrives in 256 ms
-  // WebSocket frames and the Wi-Fi stack can pause for a beacon interval; a
-  // 64 ms ring underran mid-sentence, a 256 ms ring covers one whole frame.
+  // 8 x 1024 samples = 512 ms of slack at 16 kHz, 186 ms at 44.1 kHz. TTS
+  // arrives in 256 ms WebSocket frames and the Wi-Fi stack can pause for a
+  // beacon interval; streamed MP3 runs at 44.1 kHz, where the old 8 x 512 ring
+  // was only 93 ms and underran on every read stall. The ring lives in internal
+  // DRAM (DMA descriptors cannot be in PSRAM), so this costs +8 KB once, at
+  // begin().
   chanCfg.dma_desc_num = 8;
-  chanCfg.dma_frame_num = 512;
+  chanCfg.dma_frame_num = 1024;
   chanCfg.auto_clear = true;
 
   esp_err_t err = i2s_new_channel(&chanCfg, &tx, nullptr);
@@ -48,7 +51,7 @@ bool HalAudio::begin() {
 
   LOG_INF("AUD", "I2S TX channel created, configuring std mode");
   i2s_std_config_t stdCfg = {};
-  stdCfg.clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(SAMPLE_RATE);
+  stdCfg.clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(sampleRate());
   stdCfg.slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_MONO);
   stdCfg.gpio_cfg.mclk = I2S_GPIO_UNUSED;
   stdCfg.gpio_cfg.bclk = static_cast<gpio_num_t>(AUDIO_BCLK);
@@ -76,7 +79,62 @@ bool HalAudio::begin() {
 
   txHandle = tx;
   ready = true;
-  LOG_INF("AUD", "MAX98357A I2S TX up at %lu Hz", static_cast<unsigned long>(SAMPLE_RATE));
+  LOG_INF("AUD", "MAX98357A I2S TX up at %lu Hz", static_cast<unsigned long>(sampleRate()));
+  return true;
+}
+
+bool HalAudio::setSampleRate(uint32_t hz) {
+  if (hz == 0) {
+    return false;
+  }
+  if (!begin()) {
+    return false;
+  }
+  if (hz == sampleRate()) {
+    return true;
+  }
+
+  // Mute first: re-clocking a powered amp turns the rate change into a click.
+  // The caller usually has the amp on already (MediaPlayer enables it before the
+  // first frame reveals the stream's rate), so the state is restored at the end:
+  // leaving Q2 low here silenced a whole playback session in the field.
+  const bool wasEnabled = enabled;
+  setEnabled(false);
+  auto* tx = static_cast<i2s_chan_handle_t>(txHandle);
+  esp_err_t err = i2s_channel_disable(tx);
+  if (err != ESP_OK) {
+    LOG_ERR("AUD", "i2s_channel_disable failed: %d", static_cast<int>(err));
+    i2s_channel_enable(tx);
+    if (wasEnabled) {
+      setEnabled(true);
+    }
+    return false;
+  }
+
+  i2s_std_clk_config_t clkCfg = I2S_STD_CLK_DEFAULT_CONFIG(hz);
+  err = i2s_channel_reconfig_std_clock(tx, &clkCfg);
+  if (err != ESP_OK) {
+    LOG_ERR("AUD", "reconfig std clock to %lu Hz failed: %d", static_cast<unsigned long>(hz), static_cast<int>(err));
+    // Leave the channel usable at the previous rate rather than dead.
+    i2s_channel_enable(tx);
+    if (wasEnabled) {
+      setEnabled(true);
+    }
+    return false;
+  }
+
+  err = i2s_channel_enable(tx);
+  if (err != ESP_OK) {
+    LOG_ERR("AUD", "i2s_channel_enable after reclock failed: %d", static_cast<int>(err));
+    return false;
+  }
+
+  currentRate.store(hz, std::memory_order_relaxed);
+  if (wasEnabled) {
+    setEnabled(true);
+    delay(2);  // MAX98357A ground-switch / bias settle
+  }
+  LOG_INF("AUD", "sample rate %lu Hz amp=%d", static_cast<unsigned long>(hz), wasEnabled ? 1 : 0);
   return true;
 }
 
@@ -89,6 +147,9 @@ void HalAudio::end() {
     txHandle = nullptr;
   }
   ready = false;
+  // The next begin() configures the channel from scratch; start it at the
+  // default rate so a music stream cannot leak its clock into UI tones/TTS.
+  currentRate.store(DEFAULT_SAMPLE_RATE, std::memory_order_relaxed);
 }
 
 void HalAudio::setEnabled(bool on) {
@@ -120,12 +181,15 @@ bool HalAudio::tone(uint16_t frequencyHz, uint16_t durationMs, int16_t amplitude
     return false;
   }
 
-  const uint32_t totalSamples = static_cast<uint32_t>(SAMPLE_RATE) * durationMs / 1000;
+  // Samples and phase both follow the live rate: after a 44.1 kHz music
+  // session the same tone() call must not come out 2.75x too low.
+  const uint32_t rate = sampleRate();
+  const uint32_t totalSamples = rate * durationMs / 1000;
   if (totalSamples == 0) {
     return false;
   }
 
-  const uint32_t halfPeriod = static_cast<uint32_t>(SAMPLE_RATE) / (2u * frequencyHz);
+  const uint32_t halfPeriod = rate / (2u * frequencyHz);
   const uint32_t period = halfPeriod < 1 ? 2 : halfPeriod * 2;
   uint32_t phase = 0;
   const int16_t AMPLITUDE = amplitude;
@@ -182,5 +246,6 @@ bool HalAudio::isStreamActive(unsigned long) const { return false; }
 bool HalAudio::beep(uint16_t, uint16_t) { return false; }
 bool HalAudio::tone(uint16_t, uint16_t, int16_t) { return false; }
 bool HalAudio::writePcm(const int16_t*, size_t) { return false; }
+bool HalAudio::setSampleRate(uint32_t) { return false; }
 
 #endif  // ONEPAGE_S3

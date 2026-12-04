@@ -29,5 +29,7 @@ os.environ.setdefault("RELAY_POMODORO_DIR", tempfile.mkdtemp(prefix="relay-pomod
 os.environ.setdefault("RELAY_PIGEON_DIR", tempfile.mkdtemp(prefix="relay-pigeon-test-"))
 os.environ.setdefault("RELAY_DEVICE_DIR", tempfile.mkdtemp(prefix="relay-devices-test-"))
 os.environ.setdefault("RELAY_LIBRARY_DIR", tempfile.mkdtemp(prefix="relay-library-test-"))
+# Capacity overrides saved by /admin: never write them into the checkout.
+os.environ.setdefault("RELAY_RUNTIME_DIR", tempfile.mkdtemp(prefix="relay-runtime-test-"))
 # Parse uploads inline in tests: the response is terminal, no polling race.
 os.environ.setdefault("BOOK_INGEST_SYNC", "1")

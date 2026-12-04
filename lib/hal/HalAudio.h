@@ -2,6 +2,7 @@
 
 #include <Arduino.h>
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 
@@ -17,7 +18,21 @@
 // setEnabled(false).
 class HalAudio {
  public:
-  static constexpr uint32_t SAMPLE_RATE = 16000;
+  // Voice-relay TTS and the UI tones are generated at 16 kHz; streamed music
+  // keeps the decoder's own rate (8 kHz - 48 kHz).
+  static constexpr uint32_t DEFAULT_SAMPLE_RATE = 16000;
+  // Compatibility alias for the existing 16 kHz call sites.
+  static constexpr uint32_t SAMPLE_RATE = DEFAULT_SAMPLE_RATE;
+
+  // Current I2S sample rate. Read from any task; only setSampleRate() writes.
+  uint32_t sampleRate() const { return currentRate.load(std::memory_order_relaxed); }
+
+  // Re-clock the I2S TX channel. Stops the amp, disables the channel, applies
+  // the new std clock and re-enables it (the IDF requires the channel to be
+  // disabled for i2s_channel_reconfig_std_clock). Returns false and leaves the
+  // previous rate in place if any step fails, so the caller can abort playback
+  // instead of streaming at the wrong pitch.
+  bool setSampleRate(uint32_t hz);
 
   // Allocate/configure the I2S TX channel. Idempotent; safe if audio is absent.
   bool begin();
@@ -66,6 +81,7 @@ class HalAudio {
 
   bool ready = false;
   bool enabled = false;
+  std::atomic<uint32_t> currentRate{DEFAULT_SAMPLE_RATE};
   unsigned long lastPcmMs = 0;  // last writePcm() timestamp
   void* txHandle = nullptr;     // i2s_chan_handle_t; opaque to keep this header IDF-free
 };

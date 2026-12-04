@@ -38,14 +38,15 @@ void KOReaderSettingsActivity::loop() {
     return;
   }
 
-  // Handle navigation
+  // Handle navigation; ButtonNavigator wraps at the first/last row like every
+  // other menu.
   buttonNavigator.onNext([this] {
-    selectedIndex = (selectedIndex + 1) % MENU_ITEMS;
+    selectedIndex = ButtonNavigator::nextIndex(selectedIndex, MENU_ITEMS);
     requestUpdate();
   });
 
   buttonNavigator.onPrevious([this] {
-    selectedIndex = (selectedIndex + MENU_ITEMS - 1) % MENU_ITEMS;
+    selectedIndex = ButtonNavigator::previousIndex(selectedIndex, MENU_ITEMS);
     requestUpdate();
   });
 }

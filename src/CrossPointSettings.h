@@ -291,7 +291,8 @@ class CrossPointSettings {
   // Tilt-based page turning (X3 QMI8658 gyroscope, OnePage V3.1 MSA311
   // accelerometer — both through HalTiltGesture)
   uint8_t tiltPageTurn = TILT_OFF;
-  // Button/page-turn feedback tones through the MAX98357A (OnePage V3.1).
+  // Prompt tones through the MAX98357A (OnePage V3.1): buttons, page turns and
+  // the cold-boot sound (BootChime).
   // Off by default: a reader that beeps the first time it is switched on in a
   // quiet room is a worse first impression than no sound at all.
   uint8_t soundFeedback = 0;

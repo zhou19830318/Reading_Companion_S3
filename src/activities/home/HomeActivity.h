@@ -7,6 +7,7 @@
 #include "./FileBrowserActivity.h"
 #include "activities/Activity.h"
 #include "components/themes/BaseTheme.h"
+#include "util/ButtonNavigator.h"
 
 struct RecentBook;
 struct Rect;
@@ -14,11 +15,11 @@ struct Rect;
 class HomeActivity final : public Activity {
   int selectorIndex = 0;  // 0 = preview card, 1..N = grid tiles
   int previewIndex = 0;   // which preview book the cover card shows
+  // Hold a direction to cross several tiles per refresh: same fast cadence as
+  // the list menus (interval, start delay).
+  ButtonNavigator buttonNavigator{120, 450};
   bool recentsLoading = false;
   bool recentsLoaded = false;
-  bool hasOpdsServers = false;
-  int32_t reviewDue = -1;
-  std::string reviewLabel;
   bool coverRendered = false;      // Track if cover has been rendered once
   bool coverBufferStored = false;  // Track if cover buffer is stored
   uint8_t* coverBuffer = nullptr;  // HomeActivity's own buffer for cover image
@@ -35,71 +36,103 @@ class HomeActivity final : public Activity {
   std::vector<UIIcon> gridIcons;
   const HomeMenuItem initialMenuItem;
 
-  // Home menu grid: three tiles per row for the classic menu (CJK labels need
-  // the width). A tenth tile (Reading Stats) falls back to four columns only
-  // when the taller three-column grid would not fit the space left under the
-  // cover card — narrower cells truncate labels like "今天的词 3", so they are
-  // the fallback, not the default.
-  static constexpr int GRID_COLUMNS = 3;
-  static int gridColumnsFor(const int tileCount, const int gridHeight, const ThemeMetrics& metrics);
+  // Home menu grid is fixed at four columns x three rows. Four columns is the
+  // narrowest cell that still fits a four-character CJK label on one line at
+  // the 10 pt UI font with the SD-loaded fallback face.
+  static constexpr int GRID_COLUMNS = 4;
 
   // Convert HomeMenuItem to menu index (used in onEnter)
-  static int menuItemToIndex(HomeMenuItem item, bool hasOpdsUrl) {
-    int i = 0;
-    if (item == HomeMenuItem::FILE_BROWSER) return i;
-    ++i;
-    if (item == HomeMenuItem::RECENTS) return i;
-    ++i;
-    if (item == HomeMenuItem::OPDS_BROWSER) return hasOpdsUrl ? i : 0;
-    if (hasOpdsUrl) ++i;
-    if (item == HomeMenuItem::REVIEW) return i;
-    ++i;
-    if (item == HomeMenuItem::CALENDAR) return i;
-    ++i;
-    if (item == HomeMenuItem::STATS) return i;
-    ++i;
-    if (item == HomeMenuItem::PLAN) return i;
-    ++i;
-    if (item == HomeMenuItem::MARKETS) return i;
-    ++i;
-    if (item == HomeMenuItem::VOICE) return i;
-    ++i;
-    if (item == HomeMenuItem::FILE_TRANSFER) return i;
-    ++i;
-    if (item == HomeMenuItem::PIGEON) return i;
-    ++i;
-    if (item == HomeMenuItem::SETTINGS_MENU) return i;
-    return 0;
+  static int menuItemToIndex(HomeMenuItem item) {
+    switch (item) {
+      case HomeMenuItem::FILE_BROWSER:
+        return 0;
+      case HomeMenuItem::RECENTS:
+        return 1;
+      case HomeMenuItem::REVIEW:
+        return 2;
+      case HomeMenuItem::CALENDAR:
+        return 3;
+      case HomeMenuItem::STATS:
+        return 4;
+      case HomeMenuItem::PLAN:
+        return 5;
+      case HomeMenuItem::MARKETS:
+        return 6;
+      case HomeMenuItem::VOICE:
+        return 7;
+#if defined(ONEPAGE_S3)
+      case HomeMenuItem::MULTIMEDIA:
+        return 8;
+      case HomeMenuItem::FILE_TRANSFER:
+        return 9;
+      case HomeMenuItem::PIGEON:
+        return 10;
+      case HomeMenuItem::SETTINGS_MENU:
+        return 11;
+#else
+      case HomeMenuItem::FILE_TRANSFER:
+        return 8;
+      case HomeMenuItem::PIGEON:
+        return 9;
+      case HomeMenuItem::SETTINGS_MENU:
+        return 10;
+#endif
+      default:
+        return 0;
+    }
   }
 
   // Convert menu index to HomeMenuItem (used in loop)
-  static HomeMenuItem indexToMenuItem(int idx, bool hasOpdsUrl) {
-    int i = 0;
-    if (idx == i++) return HomeMenuItem::FILE_BROWSER;
-    if (idx == i++) return HomeMenuItem::RECENTS;
-    if (hasOpdsUrl && idx == i++) return HomeMenuItem::OPDS_BROWSER;
-    if (idx == i++) return HomeMenuItem::REVIEW;
-    if (idx == i++) return HomeMenuItem::CALENDAR;
-    if (idx == i++) return HomeMenuItem::STATS;
-    if (idx == i++) return HomeMenuItem::PLAN;
-    if (idx == i++) return HomeMenuItem::MARKETS;
-    if (idx == i++) return HomeMenuItem::VOICE;
-    if (idx == i++) return HomeMenuItem::FILE_TRANSFER;
-    if (idx == i++) return HomeMenuItem::PIGEON;
-    if (idx == i) return HomeMenuItem::SETTINGS_MENU;
-    return HomeMenuItem::NONE;
+  static HomeMenuItem indexToMenuItem(int idx) {
+    switch (idx) {
+      case 0:
+        return HomeMenuItem::FILE_BROWSER;
+      case 1:
+        return HomeMenuItem::RECENTS;
+      case 2:
+        return HomeMenuItem::REVIEW;
+      case 3:
+        return HomeMenuItem::CALENDAR;
+      case 4:
+        return HomeMenuItem::STATS;
+      case 5:
+        return HomeMenuItem::PLAN;
+      case 6:
+        return HomeMenuItem::MARKETS;
+      case 7:
+        return HomeMenuItem::VOICE;
+#if defined(ONEPAGE_S3)
+      case 8:
+        return HomeMenuItem::MULTIMEDIA;
+      case 9:
+        return HomeMenuItem::FILE_TRANSFER;
+      case 10:
+        return HomeMenuItem::PIGEON;
+      case 11:
+        return HomeMenuItem::SETTINGS_MENU;
+#else
+      case 8:
+        return HomeMenuItem::FILE_TRANSFER;
+      case 9:
+        return HomeMenuItem::PIGEON;
+      case 10:
+        return HomeMenuItem::SETTINGS_MENU;
+#endif
+      default:
+        return HomeMenuItem::NONE;
+    }
   }
   void onSelectBook(const std::string& path);
   void onFileBrowserOpen();
   void onRecentsOpen();
   void onSettingsOpen();
   void onFileTransferOpen();
-  void onOpdsBrowserOpen();
   void onReviewOpen();
   void onVoiceOpen();
   void onPigeonOpen();
 
   void buildMenu();
+  void moveFocus(int dir);
   bool storeCoverBuffer();    // Store frame buffer for cover image
   bool restoreCoverBuffer();  // Restore frame buffer from stored cover
   void freeCoverBuffer();     // Free the stored cover buffer

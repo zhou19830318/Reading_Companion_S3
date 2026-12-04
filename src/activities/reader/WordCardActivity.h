@@ -16,12 +16,11 @@
 // not a fallback. The request is one blocking round trip from loop() after the
 // waiting frame is painted (the DictionaryActivity/Ask-AI pattern).
 //
-// M1 scope: word, phonetic, part of speech, meaning, and a Confirm-expanded
-// example block, plus 加入/移出生词 on SD with one opportunistic relay sync.
-// The voice layer reads the word (English voice) then the card without
-// touching the layered interaction: front Confirm adds/removes while the
-// detail block is closed, second Confirm expands 例句/译文, Back steps out one
-// layer at a time and silences the speech.
+// M1 scope: word, phonetic, part of speech, meaning, example, and translation,
+// plus 加入/移出生词 on SD with one opportunistic relay sync. The whole card is
+// one scrollable page: Confirm adds/removes, side Up/Down scroll, Back exits.
+// The voice layer reads the word (English voice) then the card without touching
+// the interaction.
 class WordCardActivity final : public Activity {
  public:
   WordCardActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, const char* word)
@@ -51,11 +50,10 @@ class WordCardActivity final : public Activity {
   struct Row {
     std::string label;                 // includes the 【】 markers, drawn as-is
     std::vector<std::string> content;  // wrapped at build time
-    bool detail = false;               // 例句/译文: hidden until the first Confirm
+    bool phonetic = false;             // 【音标】: content uses the bundled IPA face
   };
 
   static constexpr size_t REPLY_CAP = 1536;  // CHAT_TEXT_CAP; a card is ~300 bytes
-  static constexpr int MAX_WRAP_LINES = 12;
 
   State state_ = State::Loading;
   bool started_ = false;
@@ -69,8 +67,8 @@ class WordCardActivity final : public Activity {
   int builtFontId_ = -1;
   int builtWidth_ = 0;
   int maxScroll_ = 0;
-  bool detailOpen_ = false;
   int scrollLine_ = 0;
+  uint32_t scrollRepeatMs_ = 0;
   const char* failText_ = nullptr;
   bool relayConfigured_ = false;
   bool inWordbook_ = false;
@@ -80,6 +78,5 @@ class WordCardActivity final : public Activity {
   void beginLookup();
   void promptForWifi();
   void buildCard(int fontId, int textWidth);
-  void toggleDetail();
   void toggleAdd();
 };

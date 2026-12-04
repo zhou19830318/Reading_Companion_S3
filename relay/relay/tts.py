@@ -13,6 +13,11 @@ synthesised ahead of playback and pipelined. That way a ~1 s synthesis cost
 never becomes a gap in the audio; the queue's backpressure paces production to
 the device's consumption.
 
+Decoded PCM is cached (``TTS_CACHE_MB``), keyed by voice and segment text: re-
+reading a page, returning to it after a page turn, or a second device opening
+the same dictionary card then starts speaking immediately instead of paying the
+edge-tts dial plus the MP3 decode again.
+
 Both third-party imports are lazy: a deployment that does not want TTS can leave
 ``edge-tts``/``miniaudio`` uninstalled and still boot — ``available()`` reports
 why it is off instead of the process failing at import time.
@@ -22,8 +27,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections import OrderedDict
 from collections.abc import AsyncIterator
 
+from . import metrics
 from .config import Settings
 
 log = logging.getLogger("relay.tts")
@@ -44,6 +51,13 @@ class TtsError(Exception):
     def __init__(self, code: str, status: int = 502):
         super().__init__(code)
         self.code, self.status = code, status
+
+
+# Decoded PCM per (voice, segment text); those two are the only inputs to the
+# synthesis, so a hit is the same audio the provider would have returned. The
+# bound is TTS_CACHE_MB, evicted least-recently-used first.
+_cache: OrderedDict[tuple[str, ...], bytes] = OrderedDict()
+_cache_bytes = 0
 
 
 def _load_modules() -> tuple[object, object] | None:
@@ -121,11 +135,21 @@ def segment_text(text: str, limit: int = SEGMENT_CHARS) -> list[str]:
     return [segment for segment in segments if segment]
 
 
-async def _synthesize_mp3(edge_tts: object, text: str, voice: str, timeout: float) -> bytes:
-    """One segment of MP3. Raises TtsError on an upstream refusal or timeout."""
+async def _synthesize_mp3(
+    edge_tts: object,
+    text: str,
+    voice: str,
+    timeout: float,
+    rate: str = "+0%",
+    volume: str = "+0%",
+    pitch: str = "+0Hz",
+) -> bytes:
+    """One segment of MP3 with the operator's prosody. Raises TtsError."""
 
     async def collect() -> bytes:
-        communicate = edge_tts.Communicate(text, voice)  # type: ignore[attr-defined]
+        communicate = edge_tts.Communicate(  # type: ignore[attr-defined]
+            text, voice, rate=rate, volume=volume, pitch=pitch
+        )
         buffer = bytearray()
         async for chunk in communicate.stream():
             if chunk.get("type") == "audio":
@@ -147,6 +171,27 @@ async def _synthesize_mp3(edge_tts: object, text: str, voice: str, timeout: floa
     return mp3
 
 
+async def preview_mp3(
+    text: str,
+    voice: str,
+    *,
+    rate: str = "+0%",
+    volume: str = "+0%",
+    pitch: str = "+0Hz",
+    timeout: float = 15.0,
+) -> bytes:
+    """One MP3 of the operator's sample text, for the /admin 试听 button.
+
+    No caching: a preview is a one-off and must not evict device segments.
+    """
+    modules = _load_modules()
+    if modules is None:
+        raise TtsError("tts_unavailable", 503)
+    return await _synthesize_mp3(
+        modules[0], text, voice, timeout, rate=rate, volume=volume, pitch=pitch
+    )
+
+
 def _decode_pcm(miniaudio: object, mp3: bytes) -> bytes:
     """MP3 -> 16 kHz mono signed 16-bit little-endian PCM."""
     try:
@@ -159,6 +204,57 @@ def _decode_pcm(miniaudio: object, mp3: bytes) -> bytes:
     except Exception as exc:
         raise TtsError("decode_failed") from exc
     return decoded.samples.tobytes()
+
+
+def cache_clear() -> None:
+    """Drop every cached segment (tests, and an operator-facing reset)."""
+    global _cache_bytes
+    _cache.clear()
+    _cache_bytes = 0
+
+
+def cache_stats(settings: Settings) -> dict[str, int]:
+    return {
+        "entries": len(_cache),
+        "bytes": _cache_bytes,
+        "capacityBytes": settings.tts_cache_mb * 1024 * 1024,
+    }
+
+
+def _cache_key(voice: str, text: str, settings: Settings) -> tuple[str, ...]:
+    """A tuning change produces different audio, so the prosody is part of it."""
+    return (voice, settings.tts_rate, settings.tts_volume, settings.tts_pitch, text)
+
+
+def _cache_lookup(voice: str, text: str, settings: Settings) -> bytes | None:
+    if settings.tts_cache_mb <= 0:
+        return None
+    key = _cache_key(voice, text, settings)
+    pcm = _cache.get(key)
+    if pcm is None:
+        metrics.tts_cache_events_total.labels(result="miss").inc()
+        return None
+    _cache.move_to_end(key)
+    metrics.tts_cache_events_total.labels(result="hit").inc()
+    return pcm
+
+
+def _cache_store(voice: str, text: str, pcm: bytes, settings: Settings) -> None:
+    global _cache_bytes
+    capacity = settings.tts_cache_mb * 1024 * 1024
+    if capacity <= 0 or len(pcm) > capacity // 2:
+        # One oversized segment would evict everything else for no gain.
+        return
+    key = _cache_key(voice, text, settings)
+    previous = _cache.pop(key, None)
+    if previous is not None:
+        _cache_bytes -= len(previous)
+    _cache[key] = pcm
+    _cache_bytes += len(pcm)
+    while _cache_bytes > capacity and _cache:
+        _, dropped = _cache.popitem(last=False)
+        _cache_bytes -= len(dropped)
+        metrics.tts_cache_events_total.labels(result="evicted").inc()
 
 
 def prepare(text: str, settings: Settings) -> tuple[str, bool]:
@@ -201,8 +297,21 @@ async def pcm_frames(text: str, voice: str, settings: Settings) -> AsyncIterator
     async def produce() -> None:
         try:
             for segment in segments:
-                mp3 = await _synthesize_mp3(edge_tts, segment, voice, settings.tts_timeout_s)
+                cached = _cache_lookup(voice, segment, settings)
+                if cached is not None:
+                    await put(cached)
+                    continue
+                mp3 = await _synthesize_mp3(
+                    edge_tts,
+                    segment,
+                    voice,
+                    settings.tts_timeout_s,
+                    settings.tts_rate,
+                    settings.tts_volume,
+                    settings.tts_pitch,
+                )
                 pcm = await asyncio.to_thread(_decode_pcm, miniaudio, mp3)
+                _cache_store(voice, segment, pcm, settings)
                 await put(pcm)
         except asyncio.CancelledError:
             raise

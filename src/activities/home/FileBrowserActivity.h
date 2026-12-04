@@ -11,8 +11,9 @@
 
 class FileBrowserActivity final : public Activity {
  public:
-  // Books = standard reader browser; PickFirmware = filter to .bin only and return path via ActivityResult.
-  enum class Mode { Books, PickFirmware };
+  // Books = standard reader browser; PickFirmware = filter to .bin only and return path via ActivityResult;
+  // PickBook = filter to readable books and return the chosen path (reading-plan target).
+  enum class Mode { Books, PickFirmware, PickBook };
 
  private:
   // Deletion
@@ -37,6 +38,13 @@ class FileBrowserActivity final : public Activity {
   // Data loading
   void loadFiles();
   size_t findEntry(const std::string& name) const;
+
+  // OPDS entry: a virtual first row at the SD-card root. It is not stored in
+  // `files`, so every selector lookup shifts by one while it is visible.
+  bool showsOpdsEntry() const;
+  int entryCount() const;
+  size_t fileIndexFor(size_t selector) const;
+  void clampSelector();
 
  public:
   explicit FileBrowserActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, std::string initialPath = "/",

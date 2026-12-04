@@ -31,6 +31,14 @@ def client():
         yield test_client
 
 
+@pytest.fixture(autouse=True)
+def _clear_segment_cache():
+    """The segment cache is process-wide; no test may inherit another's PCM."""
+    tts.cache_clear()
+    yield
+    tts.cache_clear()
+
+
 # ------------------------------------------------------------------ text shaping
 
 
@@ -93,7 +101,7 @@ def test_voice_selection_follows_the_card_language():
 def _stub_synthesis(monkeypatch, pcm_by_text: dict[str, bytes], fail_on: set[str] | None = None):
     fail_on = fail_on or set()
 
-    async def fake_synth(edge_tts_module, text, voice, timeout):
+    async def fake_synth(edge_tts_module, text, voice, timeout, rate="+0%", volume="+0%", pitch="+0Hz"):
         if text in fail_on:
             raise tts.TtsError("upstream_failed")
         return b"mp3:" + text.encode()
@@ -157,6 +165,64 @@ def test_a_producer_failure_reaches_the_consumer(monkeypatch):
     finally:
         monkeypatch.delenv("TTS_SEGMENT_CHARS", raising=False)
         reload_settings()
+
+
+def _counting_synthesis(monkeypatch) -> list[str]:
+    calls: list[str] = []
+
+    async def fake_synth(edge_tts_module, text, voice, timeout, rate="+0%", volume="+0%", pitch="+0Hz"):
+        calls.append(text)
+        return b"mp3:" + text.encode()
+
+    def fake_decode(miniaudio_module, mp3):
+        return b"\x02\x02" * 8
+
+    monkeypatch.setattr(tts, "_synthesize_mp3", fake_synth)
+    monkeypatch.setattr(tts, "_decode_pcm", fake_decode)
+    return calls
+
+
+def test_a_repeated_segment_is_served_from_the_cache(monkeypatch):
+    calls = _counting_synthesis(monkeypatch)
+
+    first = _collect("短句。")
+    second = _collect("短句。")
+
+    assert second == first
+    # The second round never reached the provider: that dial plus decode is
+    # the whole first-audio latency of a page spoken a second time.
+    assert calls == ["短句。"]
+    assert tts.cache_stats(get_settings())["entries"] == 1
+
+
+def test_the_cache_can_be_switched_off(monkeypatch):
+    calls = _counting_synthesis(monkeypatch)
+    monkeypatch.setenv("TTS_CACHE_MB", "0")
+    reload_settings()
+    try:
+        _collect("短句。")
+        _collect("短句。")
+        assert calls == ["短句。", "短句。"]
+        assert tts.cache_stats(get_settings())["entries"] == 0
+    finally:
+        monkeypatch.delenv("TTS_CACHE_MB", raising=False)
+        reload_settings()
+
+
+def test_the_cache_is_keyed_by_the_prosody(monkeypatch):
+    calls = _counting_synthesis(monkeypatch)
+    settings = get_settings()
+    original = settings.tts_rate
+    try:
+        settings.tts_rate = "+0%"
+        _collect("短句。")
+        settings.tts_rate = "+10%"
+        _collect("短句。")
+    finally:
+        settings.tts_rate = original
+    # A different rate is different audio: the cached segment must not be
+    # served back, or a saved voice change would sound like nothing happened.
+    assert calls == ["短句。", "短句。"]
 
 
 def test_empty_text_is_rejected(monkeypatch):

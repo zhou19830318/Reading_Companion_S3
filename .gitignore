@@ -30,10 +30,13 @@ relay/run/
 lib/EpdFont/scripts/downloaded_fonts/
 lib/EpdFont/scripts/instanced_fonts/
 lib/EpdFont/scripts/output/
-# Claude Code: share project skills with the team, keep local agent state
-# (worktrees, scheduled-task locks, settings.local, scout CLEANUP.md) out.
-.claude/*
-!.claude/skills/
+# Local-only dot directories: agent state, skills, device screenshots, hooks.
+# They stay on disk but are not part of the published repository.
+/.screenshots/
+/.agents/
+/.claude/
+/.skills/
+/.githooks/
 # Secrets — runtime-provided, never in the repo or the firmware image.
 mimo_api_key.txt
 openclaw_token.txt
@@ -43,4 +46,11 @@ Personal access tokens*.txt
 RELAY_DEVICE_KOKEN.wps
 # Local firmware packaging output (built with esptool merge_bin + tar.gz).
 dist/
+# Boot-animation review renders / source video, scratch image experiments, and
+# one-off device test screenshots. The frames the firmware uses are generated
+# into src/images/, so these stay local.
+/docs/boot_images/
+/docs/donghua.mp4
+/docs/screenshots/summary-e2e/
+/vibe_images/
 

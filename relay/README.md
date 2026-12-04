@@ -413,6 +413,60 @@ curl -s localhost:8080/api/v1/device/config \
   -H 'Authorization: Bearer <device-token>' -H 'X-Device-Id: onepage-001' | jq .
 ```
 
+## 运行配置：响应速度 / 并发 / 安全（/admin/settings）
+
+`/admin` 的“并发与容量”卡片是本机的容量控制面：显示当前生效值、实时占用与建议值，
+并可直接修改，**保存即生效，无需重启或换 release**。
+
+- **并发按处理能力适配**：卡片顶部显示 CPU 核数与可用内存（`/proc/meminfo`）。建议
+  会话上限 = `min(64, 核数 × 4)`，再按每会话 8 MB 的预算用可用内存收紧（每会话
+  实际上限远小于 8 MB：256 KB ASR 预缓冲 + 两段 TTS 解码，但还要容纳上游 TLS 状态
+  与堆碎片）。若配置了 `ASR_ACCOUNT_CONCURRENCY`（DashScope 账户配额，或本地 ASR
+  服务的并发数），建议值再以它为止：超过上限的会话只会换来被限流的回合。“按服务器
+  自动适配”一键写入该建议；
+  WebSocket 上限取会话数 × 4（每台
+  设备可同时持有语音与 TTS 两条连接），TTS 并发取核数（上限 8）。
+- **可调项**：会话上限、单设备会话上限、WebSocket 上限、空闲回收、TTS 并发。保存
+  后立即作用于新连接与新会话；上行 HTTP 连接池会按新的会话上限重建，所以提高上限
+  不会被旧池卡住。每台设备默认仍只跑一个语音会话（会话数 ≥ 16 时允许 2 个，覆盖旧
+  会话尚未销毁时的重连）。
+- **持久化与校验**：覆盖值原子写入 `RELAY_RUNTIME_DIR/runtime.json`（默认
+  `run/config`，0600），重启与升级后仍然生效；没改过的字段继续跟随环境变量。
+  “恢复环境变量”删除该文件并回到部署默认值。越界或非整数一律拒绝（400 + 字段的
+  合法区间），不静默 clamp，且一次请求要么全生效要么全不生效。
+
+响应速度：
+
+- **上行连接复用**：DashScope LLM 走进程级 keep-alive 连接池（`relay/providers/pool.py`），
+  不再每次提问重做 TLS 握手。实测同一连接连续 3 次请求只建立 1 条 TCP 连接（旧的
+  每次新建 client 为 3 条）。
+- **TTS 分段缓存**：已朗读过的段按 `(音色, 文本)` 缓存解码后的 16 kHz PCM
+  （`TTS_CACHE_MB`，默认 32 MB，0 关闭），重读同一页/同一张卡时首帧立即可用，不再
+  重付 edge-tts 拨号与 MP3 解码（约 1–2 秒）。`/metrics` 的 `tts_cache_events_total`
+  记录 `hit|miss|evicted`。
+- **SSE 不被代理缓冲**：`/api/v1/chat` 的流式响应带 `X-Accel-Buffering: no` 与
+  `Cache-Control: no-store`，nginx/Caddy 不会把 `llm.delta` 攒到结束才吐。
+- **ASR 边说话边连接**：`audio.start` 即建立上行 ASR，连接期间的 40 ms 帧进预缓冲
+  （既有行为，见 `session.py`）。
+
+安全：
+
+- `/admin` 允许本机（127.0.0.1 / ::1）或携带 `RELAY_ADMIN_TOKEN`；token 比较为常数
+  时间（`auth.constant_time_eq`）。两份 nginx 站点都已把 `/admin` 代理到公网口，并加
+  `limit_req`（`5r/s`、burst 10，超限 429）：relay 绑在 127.0.0.1，所以**代理请求不是
+  本机请求**——只要带了 `X-Real-IP`/`X-Forwarded-For` 就必须走 token（nginx 用
+  `proxy_set_header` 覆写，客户端无法伪造成 127.0.0.1）。dev 站是明文 HTTP，公网使用时
+  请走 SSH 隧道或 prod（TLS）配置，否则 admin token 与页面上的设备 token 会明文过网。
+- **失败按来源限流**（`ratelimit.py`）：同一来源 5 分钟内失败 8 次后该地址被拒，即使
+  随后给出正确 token 也不放行；成功认证清零；表有上限，海量来源不会把计数器本身
+  变成内存泄漏。`admin_auth_failures_total{reason="missing|mismatch|blocked"}` 可观测。
+- **响应头**：`/admin` 与 `/admin/*` 返回 `Cache-Control: no-store`、
+  `X-Frame-Options: DENY`、`Referrer-Policy: no-referrer`、
+  `X-Content-Type-Options: nosniff`；用 `?token=` 打开后地址栏立即清掉 token
+  （`history.replaceState`），避免进入浏览器历史、截图与 referrer。
+- **不继承 shell 代理**：连接池 `trust_env=False`，`HTTP_PROXY` / `ALL_PROXY` 不会把
+  提示词和 API Key 转发到无关主机（与 `weather.py` 一致）。
+
 ## 行情快照 API（/api/v1/markets/）
 
 设备端 Home > 行情 展示 A 股/港股/美股指数与大宗商品，并可按代码查询个股。
@@ -504,6 +558,10 @@ relay → {"type":"tts.error","id":7,"code":"bad_text|upstream_failed|decode_fai
 文本按标点切成 ~60 字符的段（`TTS_SEGMENT_CHARS`），先用流水线合成好、再按设备
 消费速度发送：段间衔接因此听不出来，首帧延迟约 1–2 秒。停止播放 = 设备直接关
 socket，下一次发送会立即失败并取消后续合成。
+
+合成结果按 `(音色, 段文本)` 缓存（`TTS_CACHE_MB`，默认 32 MB，0 关闭）：重读同一页、
+翻回上一页、或第二台设备打开同一张字卡时，这一段直接从缓存出帧，不再重付 edge-tts
+拨号与 MP3 解码，首帧从 1–2 秒降到毫秒级。缓存只存解码后的 PCM，不落盘。
 
 音色：`TTS_VOICE_ZH`（默认 `zh-CN-XiaoxiaoNeural`）、`TTS_VOICE_EN`
 （默认 `en-US-AriaNeural`）。设备按卡片语言选音色：汉字卡用中文，生词卡/复习用美音。

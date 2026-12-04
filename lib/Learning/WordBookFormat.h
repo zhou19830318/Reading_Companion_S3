@@ -12,9 +12,9 @@
 //   s = that endpoint has acknowledged the add,
 //   r = removed locally, waiting for /api/v1/learning/words/remove (a
 //       tombstone — the line survives until the relay acks the removal).
-// Words are the picker's lowercase ASCII tokens; only [a-z]/[A-Z], apostrophe
-// and hyphen are accepted so a line can never contain a space or control
-// byte.
+// English words are the picker's lowercase ASCII tokens ([a-z]/[A-Z],
+// apostrophe, hyphen). Chinese entries are a single UTF-8 character. Both are
+// accepted so a line can never contain a space or control byte.
 //
 // Header-only, pure C++ — no ESP-IDF, no Arduino — so test/learning_wordbook
 // compiles the same helpers the firmware uses.
@@ -59,17 +59,58 @@ inline char stateChar(State state) {
   return 'p';
 }
 
-// True when `word` is a non-empty token the picker can produce.
+// True when `word` is a non-empty token the picker can produce: ASCII word
+// bytes or a well-formed UTF-8 sequence (a Hanzi character).
 inline bool validWord(const char* word) {
   if (word == nullptr || word[0] == '\0') return false;
   const size_t len = strnlen(word, WORD_CAP);
   if (len == 0 || len >= WORD_CAP) return false;
-  for (size_t i = 0; i < len; ++i) {
-    const char c = word[i];
-    const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '\'' || c == '-';
-    if (!ok) return false;
+
+  for (size_t i = 0; i < len;) {
+    const auto c = static_cast<unsigned char>(word[i]);
+    if (c < 0x80) {
+      const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '\'' || c == '-';
+      if (!ok) return false;
+      ++i;
+      continue;
+    }
+
+    // Multi-byte UTF-8: reject continuation/overlong/surrogate forms so a
+    // malformed token can never become a surprising SD path or wire value.
+    size_t tail = 0;
+    if (c >= 0xC2 && c <= 0xDF) {
+      tail = 1;
+    } else if (c >= 0xE0 && c <= 0xEF) {
+      tail = 2;
+    } else if (c >= 0xF0 && c <= 0xF4) {
+      tail = 3;
+    } else {
+      return false;
+    }
+    if (i + tail >= len) return false;
+    for (size_t k = 1; k <= tail; ++k) {
+      if ((static_cast<unsigned char>(word[i + k]) & 0xC0) != 0x80) return false;
+    }
+    if (tail == 2) {
+      const auto c1 = static_cast<unsigned char>(word[i + 1]);
+      if ((c == 0xE0 && c1 < 0xA0) || (c == 0xED && c1 >= 0xA0)) return false;
+    } else if (tail == 3) {
+      const auto c1 = static_cast<unsigned char>(word[i + 1]);
+      if ((c == 0xF0 && c1 < 0x90) || (c == 0xF4 && c1 >= 0x90)) return false;
+    }
+    i += tail + 1;
   }
   return true;
+}
+
+// English tokens are ASCII by construction, so any non-ASCII byte marks a
+// Chinese entry. The review tabs use this to split the shared word book.
+inline bool isHanziWord(const char* word) {
+  if (word == nullptr) return false;
+  for (const auto* p = reinterpret_cast<const unsigned char*>(word); *p != 0; ++p) {
+    if (*p >= 0x80) return true;
+  }
+  return false;
 }
 
 // Serialises one line. Returns its byte length (including '\n'), or 0 when the

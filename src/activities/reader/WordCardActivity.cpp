@@ -20,7 +20,9 @@
 #include "ReviewStore.h"
 #include "WordBook.h"
 #include "activities/network/WifiSelectionActivity.h"
+#include "components/CardTextLayout.h"
 #include "components/CompanionMascot.h"
+#include "components/PhoneticFont.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
 
@@ -30,8 +32,6 @@ constexpr int RULE_GAP = 10;                                           // hero r
 constexpr char LABEL_START[] = "\xE3\x80\x90";                         // 【
 constexpr char LABEL_END[] = "\xE3\x80\x91";                           // 】
 constexpr char WORD_LABEL[] = "\xE3\x80\x90\xE8\xAF\x8D\xE3\x80\x91";  // 【词】
-constexpr char EXAMPLE_LABEL[] = "\xE3\x80\x90\xE4\xBE\x8B\xE5\x8F\xA5\xE3\x80\x91";      // 【例句】
-constexpr char TRANSLATION_LABEL[] = "\xE3\x80\x90\xE8\xAF\x91\xE6\x96\x87\xE3\x80\x91";  // 【译文】
 }  // namespace
 
 void WordCardActivity::onEnter() {
@@ -102,7 +102,6 @@ void WordCardActivity::beginLookup() {
     }
     rowsBuilt_ = false;
     scrollLine_ = 0;
-    detailOpen_ = false;
     state_ = State::Card;
     // Pronunciation first (English voice), then the gloss card read aloud.
     voice_.start(word_.c_str(), "en", reply_.get());
@@ -137,11 +136,7 @@ void WordCardActivity::loop() {
   voice_.tick();
   if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
     voice_.stop();
-    if (detailOpen_) {
-      toggleDetail();  // 返回逐层回退: close the detail block first
-    } else {
-      finish();
-    }
+    finish();
     return;
   }
   switch (state_) {
@@ -160,32 +155,32 @@ void WordCardActivity::loop() {
         requestUpdate();
       }
       break;
-    case State::Card:
+    case State::Card: {
       if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
-        if (detailOpen_) {
-          toggleDetail();  // collapse; speech keeps playing until Back
-        } else {
-          toggleAdd();
-        }
-      } else if (mappedInput.wasReleased(MappedInputManager::Button::Up)) {
-        if (scrollLine_ > 0) {
-          --scrollLine_;
-          requestUpdate();
-        }
-      } else if (mappedInput.wasReleased(MappedInputManager::Button::Down)) {
-        if (scrollLine_ < maxScroll_) {
-          ++scrollLine_;
-          requestUpdate();
-        }
+        toggleAdd();
+        break;
+      }
+      constexpr unsigned long REPEAT_DELAY_MS = 450;
+      constexpr unsigned long REPEAT_INTERVAL_MS = 120;
+      const unsigned long now = millis();
+      const bool repeatDue = mappedInput.getHeldTime() > REPEAT_DELAY_MS &&
+                             (scrollRepeatMs_ == 0 || now - scrollRepeatMs_ > REPEAT_INTERVAL_MS);
+      if ((mappedInput.wasPressed(MappedInputManager::Button::Up) ||
+           (mappedInput.isPressed(MappedInputManager::Button::Up) && repeatDue)) &&
+          scrollLine_ > 0) {
+        --scrollLine_;
+        scrollRepeatMs_ = now;
+        requestUpdate();
+      } else if ((mappedInput.wasPressed(MappedInputManager::Button::Down) ||
+                  (mappedInput.isPressed(MappedInputManager::Button::Down) && repeatDue)) &&
+                 scrollLine_ < maxScroll_) {
+        ++scrollLine_;
+        scrollRepeatMs_ = now;
+        requestUpdate();
       }
       break;
+    }
   }
-}
-
-void WordCardActivity::toggleDetail() {
-  detailOpen_ = !detailOpen_;
-  scrollLine_ = 0;
-  requestUpdate();
 }
 
 void WordCardActivity::toggleAdd() {
@@ -266,7 +261,7 @@ void WordCardActivity::buildCard(const int fontId, const int textWidth) {
   // Non-【】 lines continue the previous section's content.
   const auto appendWrapped = [&](const char* text) {
     if (text == nullptr || text[0] == '\0') return;
-    auto wrapped = renderer.wrappedText(fontId, text, textWidth, MAX_WRAP_LINES);
+    auto wrapped = CardTextLayout::wrap(renderer, fontId, text, textWidth);
     if (rows_.empty()) {
       Row row;
       row.content = std::move(wrapped);
@@ -302,9 +297,12 @@ void WordCardActivity::buildCard(const int fontId, const int textWidth) {
           } else {
             Row row;
             row.label = label;
-            row.detail = label == EXAMPLE_LABEL || label == TRANSLATION_LABEL;
+            row.phonetic = label == PHONETIC_LABEL;
             if (!rest.empty()) {
-              row.content = renderer.wrappedText(fontId, rest.c_str(), textWidth, MAX_WRAP_LINES);
+              // The IPA block only exists in the bundled face; the rest of the
+              // card keeps the reader's selected font.
+              const int contentFont = row.phonetic ? IPA_FONT_ID : fontId;
+              row.content = CardTextLayout::wrap(renderer, contentFont, rest, textWidth);
             }
             rows_.push_back(std::move(row));
           }
@@ -408,10 +406,11 @@ void WordCardActivity::render(RenderLock&&) {
     renderer.drawLine(left, ruleY, right - 1, ruleY, true);
     renderer.drawLine(left, ruleY + 2, left + (right - left) / 3, ruleY + 2, true);
     const int bodyTop = contentTop + lineH + RULE_GAP + 6;
-    const int bodyLineH = lineH + 2;
+    // The 14pt IPA face can be taller than a 12pt reader body; use the larger
+    // line box so phonetic glyphs never overlap the next row.
+    const int bodyLineH = std::max(lineH, renderer.getLineHeight(IPA_FONT_ID)) + 2;
 
     const auto rowLines = [&](const Row& row) {
-      if (row.detail && !detailOpen_) return 0;
       // One line for a lone label, label + content otherwise.
       return row.content.empty() ? 1 : 1 + static_cast<int>(row.content.size());
     };
@@ -436,9 +435,10 @@ void WordCardActivity::render(RenderLock&&) {
         renderer.drawText(bodyFont, left, y, row.label.c_str(), true, EpdFontFamily::BOLD);
         y += bodyLineH;
       }
+      const int contentFont = row.phonetic ? IPA_FONT_ID : bodyFont;
       for (const auto& contentLine : row.content) {
         if (y > contentBottom) break;
-        renderer.drawText(bodyFont, left, y, contentLine.c_str(), true);
+        renderer.drawText(contentFont, left, y, contentLine.c_str(), true);
         y += bodyLineH;
       }
       lineIdx += lines;
@@ -457,7 +457,7 @@ void WordCardActivity::render(RenderLock&&) {
   if (state_ == State::Failed) {
     confirmLabel = tr(STR_RETRY);
   } else if (state_ == State::Card) {
-    confirmLabel = detailOpen_ ? tr(STR_WORD_COLLAPSE) : (inWordbook_ ? tr(STR_WORD_REMOVE) : tr(STR_WORD_ADD));
+    confirmLabel = inWordbook_ ? tr(STR_WORD_REMOVE) : tr(STR_WORD_ADD);
   }
   const char* scrollUp = state_ == State::Card && maxScroll_ > 0 ? tr(STR_DIR_UP) : "";
   const char* scrollDown = state_ == State::Card && maxScroll_ > 0 ? tr(STR_DIR_DOWN) : "";

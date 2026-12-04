@@ -434,3 +434,46 @@ RP-02（v4.0 §4.5）。同样一行一条，`schema_version` 为 1。
 
 - `days`：0=周日 … 6=周六；`start` / `end` 为本地 `HH:MM`，必须 `start < end`。
 - 最多 8 条；空 `days`、非法时间或 `end <= start` 的行会被丢弃。
+
+## 网络电台缓存 `/.crosspoint/radio_<region>.bin`
+
+Radio Browser 的「按点击量排前的 MP3 电台」列表缓存（仅 OnePage S3）。搜索结果是用户即时输入，不写缓存。文件是可丢弃的派生数据：缺失、过期或损坏都回退到联网拉取，删除不会丢用户数据。
+
+路径：`/.crosspoint/radio_CN.bin`（按国家码）或 `/.crosspoint/radio_world.bin`（国际）。文件名中的地区来自固件自己的查询参数，不来自目录响应。
+
+| 偏移 | 类型 | 含义 |
+|---|---|---|
+| 0 | `uint8` | 版本，当前 `1` |
+| 1 | `uint8` | 记录数（1–24） |
+| 2 | `uint16` | 保留，写 0 |
+| 4 | `uint32` | 写入时的 Unix 秒（`time(nullptr)`） |
+| 8 | 记录 × N | `name[48]` + `url[192]` + `country[3]`，共 243 B/条，UTF-8 |
+
+规则：
+
+- TTL 为 24 小时（`Radio::CACHE_TTL_SECONDS`）；时钟未同步（1970）时缓存视为未命中，避免把旧列表当成永久有效。
+- 文件直接覆盖写，没有 tmp+rename（缓存可重建）。读取时若版本、记录数、时间戳或任一条记录的首字节不合法，整份缓存作废并联网重取。
+- URL 超过 191 字节的电台在写入时就被跳过（截断的 URL 必然 404），因此缓存中的记录都能直接播放。
+- 搜索（`name=` 查询）不缓存；切回「华语 / 国际」默认列表时仍走这份 24 小时缓存。
+
+## 生字词与复习缓存 `/.crosspoint/learning/`
+
+「生字词」的全部状态都在 SD 卡上，离线可读可评；联网后只把待同步评分与词条状态提交 relay。所有文件都是逐行追加的 UTF-8 文本，行首带格式标签（`WBT1` / `RVW1` / `RVS1` / `RVQ1`），目录里混入的其它文本文件不会被误读。
+
+| 路径 | 内容 |
+|---|---|
+| `words.tsv` | 词本，一行一个词：`WBT1 <addedAt> <state> <word>` |
+| `reviews.tsv` | 待同步评分队列：`RVW1 <rating> <clientEventId> <word>` |
+| `reviews.tsv.tmp` | 重写 `reviews.tsv` 时的临时文件；成功后替换原文件 |
+| `review_state.txt` | 到期计数缓存：`RVS1 <due> <checkedAt>` |
+| `review_queue.tsv` | 最近一次拉取的「今日复习」队列：`RVQ1 <lastRating> <word>` |
+| `cards/<word>.txt` | `/api/v1/chat` `mode=word` 的原始词卡回复；`<word>` 通过词法校验，可安全用作文件名 |
+
+字段与规则：
+
+- `<word>` 最多 47 字节；英文只接受 `[A-Za-z'-]`（字母、单引号、连字符），中文条目通常是单个合法 UTF-8 汉字。含空格、控制字符或非法 UTF-8 的行会被拒绝。
+- `words.tsv` 的 `state`：`p` = 等待 relay 接收新增，`s` = 已同步，`r` = 本地已删除、等待 relay 确认删除（墓碑行保留到确认后）。
+- `reviews.tsv` 的 `rating` 为 1–4（1 忘记 / 2 模糊 / 3 认识 / 4 仅服务端使用）；`clientEventId` 是 32 位小写十六进制，评分按它幂等去重。
+- 时间戳是 Unix 秒；时钟未同步时写 0。`checkedAt` / `addedAt` 为 0 的记录仍可用，只是不参与按时间的排序判断。
+- 追加写只保证整行落盘，断电最多丢失最后一行；解析时坏行只丢弃自身，不影响其它记录。
+- 删除整个 `/.crosspoint/learning/` 会清空本机词本、评分与词卡缓存；relay 上的学习记录需在服务端单独清理。下次联网时会重新拉取队列。

@@ -42,20 +42,19 @@ void PowerMenuActivity::loop() {
     return;
   }
 
-  if (mappedInput.wasPressed(MappedInputManager::Button::Up) || mappedInput.wasPressed(prevKey)) {
-    if (selectedIndex > 0) {
-      selectedIndex--;
-      requestUpdate();
-    }
-    return;
-  }
-  if (mappedInput.wasPressed(MappedInputManager::Button::Down) || mappedInput.wasPressed(nextKey)) {
-    if (selectedIndex + 1 < PICK_COUNT) {
-      selectedIndex++;
-      requestUpdate();
-    }
-    return;
-  }
+  // Hold to cross several cards per refresh, matching the list menus.
+  const auto pickPrev = [this] {
+    selectedIndex = (selectedIndex + PICK_COUNT - 1) % PICK_COUNT;
+    requestUpdate();
+  };
+  const auto pickNext = [this] {
+    selectedIndex = (selectedIndex + 1) % PICK_COUNT;
+    requestUpdate();
+  };
+  buttonNavigator.onPressAndContinuous({MappedInputManager::Button::Up}, pickPrev);
+  buttonNavigator.onPressAndContinuous({prevKey}, pickPrev);
+  buttonNavigator.onPressAndContinuous({MappedInputManager::Button::Down}, pickNext);
+  buttonNavigator.onPressAndContinuous({nextKey}, pickNext);
 
   // Confirm and the power key itself both commit: the reader opened this
   // chooser with power, and the footnote chooser binds Power the same way

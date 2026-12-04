@@ -16,6 +16,7 @@
 #include "PlanTime.h"
 #include "ReadingPlanStore.h"
 #include "RecentBooksStore.h"
+#include "activities/home/FileBrowserActivity.h"
 #include "activities/util/IntervalSelectionActivity.h"
 #include "activities/util/KeyboardEntryActivity.h"
 #include "components/CompanionUi.h"
@@ -97,12 +98,12 @@ void ReadingPlanEditActivity::loop() {
   }
 
   buttonNavigator.onNext([this] {
-    selectedRow_ = (selectedRow_ + 1) % ROW_COUNT;
+    selectedRow_ = ButtonNavigator::nextIndex(selectedRow_, ROW_COUNT);
     errorId_ = StrId::STR_NONE_OPT;
     requestUpdate();
   });
   buttonNavigator.onPrevious([this] {
-    selectedRow_ = (selectedRow_ + ROW_COUNT - 1) % ROW_COUNT;
+    selectedRow_ = ButtonNavigator::previousIndex(selectedRow_, ROW_COUNT);
     errorId_ = StrId::STR_NONE_OPT;
     requestUpdate();
   });
@@ -111,16 +112,20 @@ void ReadingPlanEditActivity::loop() {
 void ReadingPlanEditActivity::handleSelection() {
   switch (selectedRow_) {
     case 0: {
+      // Pick from the books on the card instead of typing a path: the plan
+      // stores a full path, and a hand-typed one is easy to mistype and then
+      // never matches a file. Starting at the current book's folder leaves the
+      // existing selection visible in the list.
       auto handler = [this](const ActivityResult& result) {
         if (result.isCancelled) return;
-        const auto* keyboard = std::get_if<KeyboardResult>(&result.data);
-        if (keyboard == nullptr) return;
-        snprintf(plan_.bookId, sizeof(plan_.bookId), "%s", keyboard->text.c_str());
+        const auto* file = std::get_if<FilePathResult>(&result.data);
+        if (file == nullptr) return;
+        snprintf(plan_.bookId, sizeof(plan_.bookId), "%s", file->path.c_str());
         requestUpdate();
       };
+      const std::string startPath = plan_.bookId[0] != '\0' ? std::string(plan_.bookId) : std::string("/");
       startActivityForResult(
-          std::make_unique<KeyboardEntryActivity>(renderer, mappedInput, tr(STR_TARGET_BOOK), plan_.bookId,
-                                                  ReadingPlan::BOOK_CAP - 1, InputType::Text),
+          std::make_unique<FileBrowserActivity>(renderer, mappedInput, startPath, FileBrowserActivity::Mode::PickBook),
           handler);
       break;
     }

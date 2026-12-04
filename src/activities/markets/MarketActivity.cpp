@@ -14,6 +14,7 @@
 #include "activities/util/KeyboardEntryActivity.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
+#include "util/ButtonNavigator.h"
 
 namespace {
 constexpr const char* GROUPS[] = {"cn", "hk", "us", "commodity"};
@@ -211,10 +212,19 @@ void MarketActivity::loop() {
     group = (group + 1) % 4;
     selected = 0;
     queueLoad();
-  } else if (data.count && (mappedInput.wasReleased(Button::Up) || mappedInput.wasReleased(Button::Down))) {
-    RenderLock lock;
-    selected = (selected + (mappedInput.wasReleased(Button::Up) ? data.count - 1 : 1)) % data.count;
-    requestUpdate();
+  } else if (data.count) {
+    const auto pickPrev = [this] {
+      RenderLock lock;
+      selected = static_cast<uint8_t>(ButtonNavigator::previousIndex(selected, data.count));
+      requestUpdate();
+    };
+    const auto pickNext = [this] {
+      RenderLock lock;
+      selected = static_cast<uint8_t>(ButtonNavigator::nextIndex(selected, data.count));
+      requestUpdate();
+    };
+    buttonNavigator.onPressAndContinuous({Button::Up}, pickPrev);
+    buttonNavigator.onPressAndContinuous({Button::Down}, pickNext);
   }
 }
 

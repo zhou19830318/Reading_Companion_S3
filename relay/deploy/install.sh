@@ -88,6 +88,9 @@ mkdir -p "$RELAY_ROOT/run/pomodoro"
 mkdir -p "$RELAY_ROOT/run/pigeon"
 mkdir -p "$RELAY_ROOT/run/devices"
 mkdir -p "$RELAY_ROOT/run/library/books"
+# Capacity overrides saved from /admin (runtime.py). Under run/ so the unit's
+# ReadWritePaths already allows it and it survives a release swap.
+mkdir -p "$RELAY_ROOT/run/config"
 chown -R voice-relay:voice-relay "$RELAY_ROOT"
 
 section "release $TS"
@@ -141,7 +144,8 @@ if [[ -f "$ENV_FILE" ]]; then
               "RELAY_POMODORO_DIR=$RELAY_ROOT/run/pomodoro" \
               "RELAY_PIGEON_DIR=$RELAY_ROOT/run/pigeon" \
               "RELAY_DEVICE_DIR=$RELAY_ROOT/run/devices" \
-              "RELAY_LIBRARY_DIR=$RELAY_ROOT/run/library"; do
+              "RELAY_LIBRARY_DIR=$RELAY_ROOT/run/library" \
+              "RELAY_RUNTIME_DIR=$RELAY_ROOT/run/config"; do
         key=${kv%%=*}
         grep -q "^${key}=" "$ENV_FILE" || echo "$kv" >> "$ENV_FILE"
     done

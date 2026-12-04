@@ -43,7 +43,7 @@ usability over "swiss-army-knife" functionality.
 * **Interactive Apps:** No Notepads, Calculators, or Games. This is a reader, not a PDA.
 * **Active Connectivity:** No RSS readers, News aggregators, or Web browsers. Background Wi-Fi tasks drain the battery
   and complicate the single-core CPU's execution.
-* **Media Playback:** No Audio players or Audio-books.
+* **Media Playback:** No Audio players or Audio-books, except the owner-approved **Multimedia** app on OnePage S3 (local MP3 + internet radio) using its MAX98357A audio path. The app is `ONEPAGE_S3`-only, does not run in the background, and keeps its buffers PSRAM-first.
 * **Complex Annotation:** No typed out notes. These features are better suited for devices with better input
   capabilities and more powerful chips.
 

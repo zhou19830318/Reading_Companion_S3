@@ -20,9 +20,9 @@ constexpr ThemeMetrics values = {.batteryWidth = 16,
                                  .tabBarHeight = 40,
                                  .scrollBarWidth = 4,
                                  .scrollBarRightOffset = 5,
-                                 // Home greeting block: two title lines, a greeting,
-                                 // a two-line tagline and the mascot all fit here.
-                                 .homeTopPadding = 176,
+                                 // Compact home header: battery only. The old
+                                 // greeting, tagline and mascot were removed.
+                                 .homeTopPadding = 40,
                                  .homeCoverHeight = 226,
                                  .homeCoverTileHeight = 242,
                                  .homeRecentBooksCount = 1,

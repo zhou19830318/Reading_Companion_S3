@@ -53,6 +53,23 @@ python fontconvert.py notosans_8_regular 8 \
   ../builtinFonts/source/NotoSansHebrew/NotoSansHebrew-Regular.ttf \
   --additional-intervals 0x05D0,0x05EA > ../builtinFonts/notosans_8_regular.h
 
+# English word cards show British IPA. The stock reader faces omit the IPA
+# Extensions and Spacing Modifier Letters blocks, so a dedicated small face
+# keeps phonetic lines legible without regenerating every reader font (which
+# would invalidate all layout caches). 14pt is used at every reader size; the
+# card lays it out with the larger of the two line heights.
+python fontconvert.py notosans_ipa_14_regular 14 \
+  ../builtinFonts/source/NotoSans/NotoSans-Regular.ttf \
+  --2bit --compress --pnum --replace-intervals \
+  --additional-intervals 0x0020,0x007E \
+  --additional-intervals 0x00A0,0x00FF \
+  --additional-intervals 0x0250,0x02AF \
+  --additional-intervals 0x02B0,0x02FF \
+  --additional-intervals 0x0300,0x036F \
+  --additional-intervals 0x014B,0x014B \
+  --additional-intervals 0x03B8,0x03B8 \
+  --additional-intervals 0x03C7,0x03C7 > ../builtinFonts/notosans_ipa_14_regular.h
+
 echo ""
 echo "Running compression verification..."
 python verify_compression.py ../builtinFonts/

@@ -2,14 +2,22 @@
 
 const MappedInputManager* ButtonNavigator::mappedInput = nullptr;
 
+namespace {
+// Menu rows repeat quickly. The panel refresh takes ~0.7 s anyway and the
+// input loop keeps running on the other task, so a 120 ms cadence turns a hold
+// into a multi-row jump per visible frame instead of one row per refresh.
+constexpr uint16_t MENU_REPEAT_START_MS = 450;
+constexpr uint16_t MENU_REPEAT_INTERVAL_MS = 120;
+}  // namespace
+
 void ButtonNavigator::onNext(const Callback& callback) {
   onNextPress(callback);
-  onNextContinuous(callback);
+  onContinuousWith(getNextButtons(), MENU_REPEAT_START_MS, MENU_REPEAT_INTERVAL_MS, callback);
 }
 
 void ButtonNavigator::onPrevious(const Callback& callback) {
   onPreviousPress(callback);
-  onPreviousContinuous(callback);
+  onContinuousWith(getPreviousButtons(), MENU_REPEAT_START_MS, MENU_REPEAT_INTERVAL_MS, callback);
 }
 
 void ButtonNavigator::onPressAndContinuous(const Buttons& buttons, const Callback& callback) {
@@ -54,37 +62,39 @@ void ButtonNavigator::onRelease(const Buttons& buttons, const Callback& callback
 }
 
 void ButtonNavigator::onContinuous(const Buttons& buttons, const Callback& callback) {
-  const bool isPressed = std::any_of(buttons.begin(), buttons.end(), [this](const MappedInputManager::Button button) {
-    return mappedInput != nullptr && mappedInput->isPressed(button) && shouldNavigateContinuously();
-  });
-
-  if (isPressed) {
-    callback();
-    lastContinuousNavTime = millis();
-  }
+  onContinuousWith(buttons, continuousStartMs, continuousIntervalMs, callback);
 }
 
-bool ButtonNavigator::shouldNavigateContinuously() const {
-  if (!mappedInput) return false;
+void ButtonNavigator::onContinuousWith(const Buttons& buttons, const uint16_t startMs, const uint16_t intervalMs,
+                                       const Callback& callback) {
+  if (mappedInput == nullptr) return;
 
-  const bool buttonHeldLongEnough = mappedInput->getHeldTime() > continuousStartMs;
-  const bool navigationIntervalElapsed = (millis() - lastContinuousNavTime) > continuousIntervalMs;
+  const bool isPressed = std::any_of(buttons.begin(), buttons.end(), [](const MappedInputManager::Button button) {
+    return mappedInput->isPressed(button);
+  });
+  if (!isPressed) return;
+  if (mappedInput->getHeldTime() <= startMs) return;
 
-  return buttonHeldLongEnough && navigationIntervalElapsed;
+  const uint32_t now = millis();
+  if (lastContinuousNavTime != 0 && now - lastContinuousNavTime <= intervalMs) return;
+
+  callback();
+  lastContinuousNavTime = now;
 }
 
 int ButtonNavigator::nextIndex(const int currentIndex, const int totalItems) {
   if (totalItems <= 0) return 0;
 
-  // Calculate the next index with wrap-around
-  return (currentIndex + 1) % totalItems;
+  // Every list wraps: Up on the first item lands on the last, Down on the last
+  // item lands on the first. The user asked for this consistently across menus
+  // and sub-menus, so callers should not need a per-screen wrap flag.
+  return (std::max(currentIndex, 0) + 1) % totalItems;
 }
 
 int ButtonNavigator::previousIndex(const int currentIndex, const int totalItems) {
   if (totalItems <= 0) return 0;
 
-  // Calculate the previous index with wrap-around
-  return (currentIndex + totalItems - 1) % totalItems;
+  return (std::max(currentIndex, 0) + totalItems - 1) % totalItems;
 }
 
 int ButtonNavigator::nextPageIndex(const int currentIndex, const int totalItems, const int itemsPerPage) {
@@ -102,6 +112,7 @@ int ButtonNavigator::nextPageIndex(const int currentIndex, const int totalItems,
     return (currentPageIndex + 1) * itemsPerPage;
   }
 
+  // Past the last page: wrap to the first item, matching row navigation.
   return 0;
 }
 
@@ -120,5 +131,6 @@ int ButtonNavigator::previousPageIndex(const int currentIndex, const int totalIt
     return (currentPageIndex - 1) * itemsPerPage;
   }
 
+  // Before the first page: wrap to the start of the last page.
   return lastPageIndex * itemsPerPage;
 }

@@ -90,7 +90,17 @@ CI 构建：GitHub Actions `Relay Windows installer`（`.github/workflows/relay-
 - Ubuntu：<http://127.0.0.1:8000/admin>
 - Windows：<http://127.0.0.1:8080/admin>
 
-显示服务状态、ASR/LLM/字典/生图 provider、设备三要素（Relay URL / Device ID / Token，一键复制）、局域网 IP 与并发限制。页面仅允许本机访问（127.0.0.1/::1），nginx 不代理 `/admin`；无桌面的 Ubuntu 用 SSH 隧道：
+显示服务状态、ASR/LLM/字典/生图 provider、设备三要素（Relay URL / Device ID / Token，一键复制）、局域网 IP 与并发/容量限制。页面允许本机访问（127.0.0.1/::1），远程访问需要 `RELAY_ADMIN_TOKEN`；两份 nginx 站点都已代理 `/admin` 并加 `limit_req`（5 r/s、burst 10，超限 429），relay 会把带 `X-Real-IP` 的代理请求当作外部请求而不是本机请求，所以一定要带 token。
+
+```bash
+# 远程访问（把 <admin-token> 换成 /etc/reading-companion/voice-relay.env 里的值）
+# dev 站：http://<server>:8080/admin?token=<admin-token>
+# prod 站（TLS）：https://<domain>/admin?token=<admin-token>
+```
+
+> 安全：dev 站是明文 HTTP，admin token 与页面上的设备 token 会明文过网；公网使用请改用 prod（TLS），或继续用 SSH 隧道，并把 “开放管理页” 限制在可信网络。
+
+无桌面的 Ubuntu 也可继续用 SSH 隧道（不依赖 nginx 的 `/admin` 规则）：
 
 ```bash
 ssh -L 8000:127.0.0.1:8000 <user>@<server-ip>

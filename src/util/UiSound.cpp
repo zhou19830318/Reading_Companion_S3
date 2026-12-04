@@ -3,6 +3,7 @@
 #include <HalAudio.h>
 #include <HalPowerManager.h>
 #include <Logging.h>
+#include <MediaPlayer.h>
 
 #include <optional>
 
@@ -69,6 +70,14 @@ void releaseFullSpeed() {
 // press it belongs to (and the generic click for that press was suppressed), so
 // the throttle would swallow exactly the sound the user asked for.
 void play(uint16_t hz, uint16_t ms, int16_t amplitude, bool force = false) {
+  // A music stream owns the I2S clock. tone() would keep the current rate, but
+  // the click under a track is unwanted noise, so bumping a key stays silent
+  // until playback stops. isPlaying() rather than AUDIO.isStreamActive(): the
+  // UI's own tones refresh that timestamp too and would swallow every second
+  // key press.
+  if (MEDIA_PLAYER.isPlaying()) {
+    return;
+  }
   const unsigned long now = millis();
   if (!force && lastToneMs != 0 && now - lastToneMs < THROTTLE_MS) {
     return;

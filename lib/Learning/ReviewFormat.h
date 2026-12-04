@@ -196,11 +196,29 @@ inline bool parseQueueLine(const char* line, size_t len, QueueEntry& out) {
   return true;
 }
 
-// Writes "/.crosspoint/learning/cards/<word>.txt" into `out`. False when the
-// word is not a valid token or the path does not fit.
+// FNV-1a over the UTF-8 token. Chinese tokens are hashed so the cache path
+// stays plain ASCII (the same reason the wire format keeps spaces out).
+inline uint64_t hashWord(const char* word) {
+  uint64_t hash = 1469598103934665603ull;
+  if (word == nullptr) return hash;
+  for (const auto* p = reinterpret_cast<const unsigned char*>(word); *p != 0; ++p) {
+    hash ^= *p;
+    hash *= 1099511628211ull;
+  }
+  return hash;
+}
+
+// Writes "/.crosspoint/learning/cards/<word>.txt" into `out` for an ASCII
+// word, or ".../h<hash>.txt" for a Hanzi entry. False when the word is not a
+// valid token or the path does not fit.
 inline bool cardPath(char* out, size_t cap, const char* word) {
   if (out == nullptr || cap == 0 || !WordBookFormat::validWord(word)) return false;
-  const int n = snprintf(out, cap, "%s/%s.txt", CARD_DIR, word);
+  int n;
+  if (WordBookFormat::isHanziWord(word)) {
+    n = snprintf(out, cap, "%s/h%016llx.txt", CARD_DIR, static_cast<unsigned long long>(hashWord(word)));
+  } else {
+    n = snprintf(out, cap, "%s/%s.txt", CARD_DIR, word);
+  }
   return n > 0 && static_cast<size_t>(n) < cap;
 }
 

@@ -227,6 +227,25 @@ void KeyboardEntryActivity::mapColContentBottom(int& col, bool goingUp) const {
   }
 }
 
+bool KeyboardEntryActivity::moveRow(const int delta) {
+  const int before = selectedRow;
+  const bool wasBottom = isBottomRow(selectedRow);
+  const int contentCols = getContentColCount();
+  selectedRow = delta > 0 ? ButtonNavigator::nextIndex(selectedRow, getTotalRowCount())
+                          : ButtonNavigator::previousIndex(selectedRow, getTotalRowCount());
+  if (selectedRow == before) return false;
+
+  if (wasBottom && !isBottomRow(selectedRow)) {
+    mapColContentBottom(selectedCol, true);
+  } else if (!wasBottom && isBottomRow(selectedRow)) {
+    mapColContentBottom(selectedCol, false);
+  }
+  const int maxCol = isBottomRow(selectedRow) ? BOTTOM_KEY_COUNT - 1 : contentCols - 1;
+  if (selectedCol > maxCol) selectedCol = maxCol;
+  requestUpdate();
+  return true;
+}
+
 void KeyboardEntryActivity::loop() {
   // Voice dictation runs before any key handling: while a capture is live the
   // recorder owns the loop (no input, no repaint — a refresh mid-capture would
@@ -278,65 +297,68 @@ void KeyboardEntryActivity::loop() {
   if (!cursorMode && mappedInput.wasPressed(MappedInputManager::Button::Up)) {
     upHeld = true;
     upLongHandled = false;
+    upRepeatMs_ = 0;
   }
 
-  if (upHeld && !upLongHandled && mappedInput.isPressed(MappedInputManager::Button::Up) &&
+  // Holding Up walks the rows first. Only when there is no row left does the
+  // long press turn into the cursor-editing gesture: one hold can cross the
+  // keyboard, keep holding, and land in edit mode without a second press.
+  if (!cursorMode && upHeld && mappedInput.isPressed(MappedInputManager::Button::Up) &&
       mappedInput.getHeldTime() > LONG_PRESS_MS) {
-    cursorMode = true;
-    upLongHandled = true;
-    hintVisible = true;
-    hintShowTime = millis();
-    requestUpdate();
+    if (selectedRow > 0) {
+      if (upRepeatMs_ == 0 || millis() - upRepeatMs_ > ROW_REPEAT_MS) {
+        if (moveRow(-1)) upLongHandled = true;
+        upRepeatMs_ = millis();
+      }
+    } else {
+      cursorMode = true;
+      upLongHandled = true;
+      hintVisible = true;
+      hintShowTime = millis();
+      requestUpdate();
+    }
   }
 
   if (mappedInput.wasReleased(MappedInputManager::Button::Up)) {
     if (upHeld && !upLongHandled && !cursorMode) {
-      bool wasBottom = isBottomRow(selectedRow);
-      const int contentCols = getContentColCount();
-      selectedRow = ButtonNavigator::previousIndex(selectedRow, totalRows);
-      if (wasBottom && !isBottomRow(selectedRow)) {
-        mapColContentBottom(selectedCol, true);
-      } else if (!wasBottom && isBottomRow(selectedRow)) {
-        mapColContentBottom(selectedCol, false);
-      }
-      int maxCol = isBottomRow(selectedRow) ? BOTTOM_KEY_COUNT - 1 : contentCols - 1;
-      if (selectedCol > maxCol) selectedCol = maxCol;
-      requestUpdate();
+      moveRow(-1);
     }
     upHeld = false;
     upLongHandled = false;
+    upRepeatMs_ = 0;
   }
 
   if (mappedInput.wasPressed(MappedInputManager::Button::Down)) {
-    downHeld = true;
     if (cursorMode) {
       togglePos = false;
       passwordVisible = false;
       cursorMode = false;
       hintVisible = false;
+      downHeld = false;  // the press consumed the mode change; no row repeat
       downLongHandled = true;
       requestUpdate();
     } else {
+      downHeld = true;
       downLongHandled = false;
+      downRepeatMs_ = 0;
+    }
+  }
+
+  if (!cursorMode && downHeld && mappedInput.isPressed(MappedInputManager::Button::Down) &&
+      mappedInput.getHeldTime() > LONG_PRESS_MS && selectedRow < totalRows - 1) {
+    if (downRepeatMs_ == 0 || millis() - downRepeatMs_ > ROW_REPEAT_MS) {
+      if (moveRow(1)) downLongHandled = true;
+      downRepeatMs_ = millis();
     }
   }
 
   if (mappedInput.wasReleased(MappedInputManager::Button::Down)) {
     if (downHeld && !downLongHandled && !cursorMode) {
-      bool wasBottom = isBottomRow(selectedRow);
-      const int contentCols = getContentColCount();
-      selectedRow = ButtonNavigator::nextIndex(selectedRow, totalRows);
-      if (wasBottom && !isBottomRow(selectedRow)) {
-        mapColContentBottom(selectedCol, true);
-      } else if (!wasBottom && isBottomRow(selectedRow)) {
-        mapColContentBottom(selectedCol, false);
-      }
-      int maxCol = isBottomRow(selectedRow) ? BOTTOM_KEY_COUNT - 1 : contentCols - 1;
-      if (selectedCol > maxCol) selectedCol = maxCol;
-      requestUpdate();
+      moveRow(1);
     }
     downHeld = false;
     downLongHandled = false;
+    downRepeatMs_ = 0;
   }
 
   buttonNavigator.onPressAndContinuous({MappedInputManager::Button::Left}, [this] {

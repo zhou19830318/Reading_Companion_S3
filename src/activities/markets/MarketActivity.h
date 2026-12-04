@@ -3,6 +3,7 @@
 #include <MarketClient.h>
 
 #include "activities/Activity.h"
+#include "util/ButtonNavigator.h"
 
 class MarketActivity final : public Activity {
  public:
@@ -14,6 +15,7 @@ class MarketActivity final : public Activity {
   bool preventAutoSleep() override { return loading; }
 
  private:
+  ButtonNavigator buttonNavigator{120, 450};
   Markets::Client client;
   Markets::Snapshot data;
   uint8_t group = 0;

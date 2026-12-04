@@ -60,12 +60,12 @@ void OpdsSettingsActivity::loop() {
 
   const int menuItems = getMenuItemCount();
   buttonNavigator.onNext([this, menuItems] {
-    selectedIndex = (selectedIndex + 1) % menuItems;
+    selectedIndex = ButtonNavigator::nextIndex(selectedIndex, menuItems);
     requestUpdate();
   });
 
   buttonNavigator.onPrevious([this, menuItems] {
-    selectedIndex = (selectedIndex + menuItems - 1) % menuItems;
+    selectedIndex = ButtonNavigator::previousIndex(selectedIndex, menuItems);
     requestUpdate();
   });
 }

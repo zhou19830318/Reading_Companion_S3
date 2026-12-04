@@ -322,7 +322,8 @@ class EpubReaderActivity final : public Activity {
   size_t dictCharCount_ = 0;
   size_t dictLineCount_ = 0;
   size_t dictCursor_ = 0;
-  unsigned long dictEnterMs_ = 0;  // guards against the menu's orphaned Confirm release
+  unsigned long dictEnterMs_ = 0;   // guards against the menu's orphaned Confirm release
+  unsigned long dictRepeatMs_ = 0;  // last held-key step, 0 = none yet
   // Entry from the quick-action menu sets ignoreNextConfirmRelease for the
   // orphaned Confirm edge; moveDictCursor clears it in case none arrives.
   void enterDictPick();

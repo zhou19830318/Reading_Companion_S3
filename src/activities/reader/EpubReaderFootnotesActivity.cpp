@@ -37,14 +37,14 @@ void EpubReaderFootnotesActivity::loop() {
 
   buttonNavigator.onNext([this] {
     if (!footnotes.empty()) {
-      selectedIndex = (selectedIndex + 1) % footnotes.size();
+      selectedIndex = ButtonNavigator::nextIndex(selectedIndex, static_cast<int>(footnotes.size()));
       requestUpdate();
     }
   });
 
   buttonNavigator.onPrevious([this] {
     if (!footnotes.empty()) {
-      selectedIndex = (selectedIndex - 1 + footnotes.size()) % footnotes.size();
+      selectedIndex = ButtonNavigator::previousIndex(selectedIndex, static_cast<int>(footnotes.size()));
       requestUpdate();
     }
   });

@@ -18,14 +18,9 @@
 
 namespace {
 // The complete reading-companion drawing already ships for the AI screens.
-// Reusing it keeps the home banner upright and whole instead of the old crop.
+// Companion sprites are authored at 128 px and scaled by the badge path.
 constexpr int SPRITE_W = 128;
 constexpr int SPRITE_H = 128;
-// Below the battery row so the two never draw over each other.
-constexpr int spriteTop = 20;
-constexpr int textLeftPadding = 24;
-constexpr int spriteRightGap = 8;
-constexpr int textSpriteGap = 12;
 constexpr int cardRadius = 14;
 constexpr int inset = 20;
 
@@ -85,21 +80,6 @@ int textBlock(const GfxRenderer& renderer, Rect rect, const char* text, int font
 
 int labelFont(const GfxRenderer& renderer, const char* text, int width) {
   return renderer.getTextWidth(UI_10_FONT_ID, text) <= width - 8 ? UI_10_FONT_ID : SMALL_FONT_ID;
-}
-
-int linesHeight(const GfxRenderer& renderer, const int fontId, const int lineCount) {
-  return renderer.getLineHeight(fontId) * lineCount;
-}
-
-// Draws wrapped lines starting at `y` and returns the y after the last one.
-int drawLines(const GfxRenderer& renderer, const std::vector<std::string>& lines, const int fontId, const int x, int y,
-              const EpdFontFamily::Style style) {
-  const int lineHeight = renderer.getLineHeight(fontId);
-  for (const auto& line : lines) {
-    renderer.drawText(fontId, x, y, line.c_str(), true, style);
-    y += lineHeight;
-  }
-  return y;
 }
 }  // namespace
 
@@ -279,18 +259,29 @@ void BaizeTheme::drawHomeIconGrid(GfxRenderer& renderer, Rect rect, int count, i
                                   const std::function<UIIcon(int)>& icon) const {
   if (count <= 0 || columns <= 0) return;
   const int width = (rect.width - 2 * inset) / columns;
-  // Two label lines: four Chinese characters do not fit a four-column tile
-  // at the 10 pt UI font, and a truncated button name is not acceptable.
-  const int height = BaizeMetrics::values.menuRowHeight + 32;
+  const int rows = (count + columns - 1) / columns;
+  const int rowH = rect.height / rows;
+  const int labelLine = renderer.getLineHeight(UI_10_FONT_ID);
+  const int box = std::clamp(width - 24, 56, 72);
+  const int contentH = box + 6 + labelLine;
+  const int radius = std::min(cardRadius, box / 3);
+
   for (int i = 0; i < count; ++i) {
-    const Rect card{rect.x + inset + (i % columns) * width + 2,
-                    rect.y + (i / columns) * (height + BaizeMetrics::values.menuSpacing), width - 4, height - 4};
-    drawSurface(renderer, card, i == selected);
+    const int tileX = rect.x + inset + (i % columns) * width;
+    const int contentY = rect.y + (i / columns) * rowH + (rowH - contentH) / 2;
+    const int boxX = tileX + (width - box) / 2;
+
+    // The focus ring lives on the icon box only; the label stays outside it.
+    renderer.drawRoundedRect(boxX, contentY, box, box, i == selected ? 3 : 1, radius, true);
+
     const auto* bitmap = icon ? iconBitmap(icon(i), 32) : nullptr;
-    if (bitmap) renderer.drawIcon(bitmap, card.x + (card.width - 32) / 2, card.y + 8, 32, 32);
+    if (bitmap) {
+      renderer.drawIcon(bitmap, boxX + (box - 32) / 2, contentY + (box - 32) / 2, 32, 32);
+    }
     const std::string text = label(i);
-    textBlock(renderer, Rect{card.x + 4, card.y + 42, card.width - 8, card.height - 44}, text.c_str(),
-              labelFont(renderer, text.c_str(), card.width - 8), EpdFontFamily::REGULAR, true);
+    const std::string line = renderer.truncatedText(UI_10_FONT_ID, text.c_str(), width - 8);
+    const int textW = renderer.getTextWidth(UI_10_FONT_ID, line.c_str());
+    renderer.drawText(UI_10_FONT_ID, tileX + (width - textW) / 2, contentY + box + 6, line.c_str(), true);
   }
 }
 
@@ -337,18 +328,27 @@ void BaizeTheme::drawChoiceCards(GfxRenderer& renderer, Rect rect, int count, in
   if (!cards || count <= 0) return;
   const int height = (rect.height - (count - 1) * 16) / count;
   if (height < 20) return;
+  const int labelLine = renderer.getLineHeight(UI_12_FONT_ID);
+  const int hintLine = renderer.getLineHeight(SMALL_FONT_ID);
   for (int i = 0; i < count; ++i) {
     const Rect card{rect.x + inset, rect.y + i * (height + 16), rect.width - inset * 2, height};
     drawSurface(renderer, card, i == selected);
+    const int iconSize = cards[i].iconSize > 0 ? cards[i].iconSize : 64;
     int y = card.y + 12;
-    if (cards[i].icon && height >= 150) {
-      renderer.drawIcon(cards[i].icon, card.x + (card.width - 64) / 2, y, 64, 64);
-      y += 76;
+    // Drop the icon before it squeezes the label into a clipped strip. The
+    // 96 px AI cards still keep it in landscape; shorter cards fall back to
+    // the text-only layout instead of drawing over the border.
+    if (cards[i].icon && height >= iconSize + 8 + labelLine + 24) {
+      renderer.drawIcon(cards[i].icon, card.x + (card.width - iconSize) / 2, y, iconSize, iconSize);
+      y += iconSize + 8;
     }
-    y += textBlock(renderer, Rect{card.x + 16, y, card.width - 32, std::min(64, card.y + height - y - 12)},
-                   cards[i].label, UI_12_FONT_ID, EpdFontFamily::BOLD, true);
-    textBlock(renderer, Rect{card.x + 16, y + 8, card.width - 32, card.y + height - y - 20}, cards[i].hint,
-              SMALL_FONT_ID, EpdFontFamily::REGULAR, true);
+    const int labelBottom = card.y + height - 12;
+    y += textBlock(renderer, Rect{card.x + 16, y, card.width - 32, std::min(64, labelBottom - y)}, cards[i].label,
+                   UI_12_FONT_ID, EpdFontFamily::BOLD, true);
+    if (cards[i].hint && cards[i].hint[0] != '\0' && y + 6 + hintLine <= card.y + height - 8) {
+      textBlock(renderer, Rect{card.x + 16, y + 6, card.width - 32, card.y + height - y - 14}, cards[i].hint,
+                SMALL_FONT_ID, EpdFontFamily::REGULAR, true);
+    }
   }
 }
 
@@ -448,22 +448,5 @@ bool BaizeTheme::drawHomeGreeting(const GfxRenderer& renderer, Rect rect, const 
   drawBatteryRight(renderer,
                    Rect{batteryX, rect.y + 5, BaizeMetrics::values.batteryWidth, BaizeMetrics::values.batteryHeight},
                    showBatteryPercentage);
-
-  const int spriteX = rect.x + rect.width - SPRITE_W - spriteRightGap;
-  companion(renderer, spriteX, rect.y + spriteTop, SPRITE_W);
-
-  const int textX = rect.x + textLeftPadding;
-  const int textW = spriteX - textSpriteGap - textX;
-  const auto titleLines = renderer.wrappedText(UI_12_FONT_ID, tr(STR_BAIZE_HOME_TITLE), textW, 2, EpdFontFamily::BOLD);
-  const auto tagLines = renderer.wrappedText(SMALL_FONT_ID, tr(STR_BAIZE_TAGLINE), textW, 2);
-
-  const int titleH = linesHeight(renderer, UI_12_FONT_ID, static_cast<int>(titleLines.size()));
-  const int tagH = linesHeight(renderer, SMALL_FONT_ID, static_cast<int>(tagLines.size()));
-  const int totalH = titleH + 12 + tagH;
-  int y = rect.y + (rect.height - totalH) / 2;
-
-  y = drawLines(renderer, titleLines, UI_12_FONT_ID, textX, y, EpdFontFamily::BOLD);
-  y += 12;
-  drawLines(renderer, tagLines, SMALL_FONT_ID, textX, y, EpdFontFamily::REGULAR);
   return true;
 }

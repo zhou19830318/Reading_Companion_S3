@@ -1488,19 +1488,23 @@ void VoiceActivity::loop() {
     // relay to summarize it, Confirm opens the day's turns. Hints in
     // render() are drawn on the same keys (mapLabels).
     const bool hasDay = historyDayCount_ > 0;
-    if (mappedInput.wasPressed(MappedInputManager::Button::Up)) {
-      if (historyDayIndex_ > 0) {
-        historyDayIndex_--;
+    const auto dayPrev = [this] {
+      if (historyDayCount_ > 0) {
+        historyDayIndex_ = (historyDayIndex_ + historyDayCount_ - 1) % historyDayCount_;
         historyDeleteArmed_ = false;
         requestUpdate();
       }
-    } else if (mappedInput.wasPressed(MappedInputManager::Button::Down)) {
-      if (hasDay && historyDayIndex_ + 1 < historyDayCount_) {
-        historyDayIndex_++;
+    };
+    const auto dayNext = [this] {
+      if (historyDayCount_ > 0) {
+        historyDayIndex_ = (historyDayIndex_ + 1) % historyDayCount_;
         historyDeleteArmed_ = false;
         requestUpdate();
       }
-    } else if (hasDay && mappedInput.wasPressed(prevKey)) {
+    };
+    buttonNavigator.onPressAndContinuous({MappedInputManager::Button::Up}, dayPrev);
+    buttonNavigator.onPressAndContinuous({MappedInputManager::Button::Down}, dayNext);
+    if (hasDay && mappedInput.wasPressed(prevKey)) {
       // Delete is two presses of the same key: the first only arms it (the
       // hints and the confirmation line change), the second removes the
       // highlighted day file.
@@ -1536,15 +1540,23 @@ void VoiceActivity::loop() {
     } else if (mappedInput.wasPressed(MappedInputManager::Button::Down)) {
       historyScroll_ += page;  // clamped by drawTextWindow() when the panel renders
       requestUpdate();
-    } else if (mappedInput.wasPressed(prevKey) && historySelected_ > 0) {
-      historySelected_--;
-      historyScroll_ = 0;
-      requestUpdate();
-    } else if (mappedInput.wasPressed(nextKey) && historySelected_ + 1 < historyTurnCount_) {
-      historySelected_++;
-      historyScroll_ = 0;
-      requestUpdate();
     }
+    const auto turnPrev = [this] {
+      if (historyTurnCount_ > 0) {
+        historySelected_ = (historySelected_ + historyTurnCount_ - 1) % historyTurnCount_;
+        historyScroll_ = 0;
+        requestUpdate();
+      }
+    };
+    const auto turnNext = [this] {
+      if (historyTurnCount_ > 0) {
+        historySelected_ = (historySelected_ + 1) % historyTurnCount_;
+        historyScroll_ = 0;
+        requestUpdate();
+      }
+    };
+    buttonNavigator.onPressAndContinuous({prevKey}, turnPrev);
+    buttonNavigator.onPressAndContinuous({nextKey}, turnNext);
     return;
   }
 
@@ -1697,13 +1709,19 @@ void VoiceActivity::loop() {
     // Confirm commits here as it does everywhere else; the talk key is
     // deliberately not bound on this screen, so a mark can never start a
     // capture by accident.
-    if (mappedInput.wasPressed(MappedInputManager::Button::Up) || mappedInput.wasPressed(prevKey)) {
-      if (quickSelected_ > 0) quickSelected_--;
+    const auto quickPrev = [this] {
+      quickSelected_ = (quickSelected_ + QUICK_TAG_COUNT - 1) % QUICK_TAG_COUNT;
       requestUpdate();
-    } else if (mappedInput.wasPressed(MappedInputManager::Button::Down) || mappedInput.wasPressed(nextKey)) {
-      if (quickSelected_ + 1 < QUICK_TAG_COUNT) quickSelected_++;
+    };
+    const auto quickNext = [this] {
+      quickSelected_ = (quickSelected_ + 1) % QUICK_TAG_COUNT;
       requestUpdate();
-    } else if (mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
+    };
+    buttonNavigator.onPressAndContinuous({MappedInputManager::Button::Up}, quickPrev);
+    buttonNavigator.onPressAndContinuous({prevKey}, quickPrev);
+    buttonNavigator.onPressAndContinuous({MappedInputManager::Button::Down}, quickNext);
+    buttonNavigator.onPressAndContinuous({nextKey}, quickNext);
+    if (mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
       saveQuickNote();
     }
     return;
@@ -1711,13 +1729,21 @@ void VoiceActivity::loop() {
 
   // ── Note browser input (list level) ─────────────────────────────
   if (state_ == State::NoteList) {
-    if (mappedInput.wasPressed(MappedInputManager::Button::Up) && noteSelected_ > 0) {
-      noteSelected_--;
-      requestUpdate();
-    } else if (mappedInput.wasPressed(MappedInputManager::Button::Down) && noteSelected_ + 1 < noteEntryCount_) {
-      noteSelected_++;
-      requestUpdate();
-    } else if (mappedInput.wasPressed(nextKey) && noteEntryCount_ > 0) {
+    const auto notePrev = [this] {
+      if (noteEntryCount_ > 0) {
+        noteSelected_ = (noteSelected_ + noteEntryCount_ - 1) % noteEntryCount_;
+        requestUpdate();
+      }
+    };
+    const auto noteNext = [this] {
+      if (noteEntryCount_ > 0) {
+        noteSelected_ = (noteSelected_ + 1) % noteEntryCount_;
+        requestUpdate();
+      }
+    };
+    buttonNavigator.onPressAndContinuous({MappedInputManager::Button::Up}, notePrev);
+    buttonNavigator.onPressAndContinuous({MappedInputManager::Button::Down}, noteNext);
+    if (mappedInput.wasPressed(nextKey) && noteEntryCount_ > 0) {
       // Delete is two presses of the same key: the first only arms it (the
       // hints and the confirmation line change), the second rewrites the file.
       if (noteDeleteArmed_) {

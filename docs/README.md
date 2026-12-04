@@ -19,6 +19,7 @@
 - [AI 回复纯文本化任务记录](tasks/2026-11-24-ai-plain-text.md) — relay 回复就地剥离 Markdown 标记（零分配，覆盖回答/词典/书签/朗读）
 - [AI-08.5 温和提醒任务记录](tasks/2026-11-24-ai-gentle-reminder.md) — 睡眠页一行进度、阅读提醒开关、今日跳过（纯本地）
 - [小白泽主题任务记录](tasks/2026-11-24-baize-theme.md) — 首页问候区 + 1-bit 吉祥物 + 四列快捷入口（第一版）
+- [首页改版 · 多媒体 · AI 图标 · 开机音效方案](home-multimedia-boot-plan.md) — 12 格首页、本地音乐 / 网络电台、AI Hub 双卡片与开机音效的实施与真机验证记录
 - [UI 走查与优化（2026-11-23）](ui/2026-11-23-ui-audit.md) — 计划/统计/首页的焦点、空状态与文案修正；保留项说明
 - [voice-openclaw-port-plan.md](voice-openclaw-port-plan.md) — 语音移植方案（历史；OpenClaw 路径已移除，现全部走 voice relay）
 

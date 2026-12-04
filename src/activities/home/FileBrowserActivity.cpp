@@ -10,6 +10,7 @@
 
 #include "CrossPointSettings.h"
 #include "MappedInputManager.h"
+#include "OpdsServerStore.h"
 #include "activities/util/ConfirmationActivity.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
@@ -19,6 +20,26 @@ namespace {
 constexpr unsigned long GO_HOME_MS = 1000;
 constexpr size_t NAME_BUFFER_SIZE = 500;
 }  // namespace
+
+bool FileBrowserActivity::showsOpdsEntry() const {
+  return mode == Mode::Books && basepath == "/" && OPDS_STORE.hasServers();
+}
+
+int FileBrowserActivity::entryCount() const { return static_cast<int>(files.size()) + (showsOpdsEntry() ? 1 : 0); }
+
+size_t FileBrowserActivity::fileIndexFor(const size_t selector) const {
+  const size_t offset = showsOpdsEntry() ? 1 : 0;
+  return selector >= offset ? selector - offset : 0;
+}
+
+void FileBrowserActivity::clampSelector() {
+  const int total = entryCount();
+  if (total <= 0) {
+    selectorIndex = 0;
+  } else if (selectorIndex >= static_cast<size_t>(total)) {
+    selectorIndex = static_cast<size_t>(total - 1);
+  }
+}
 
 void FileBrowserActivity::loadFiles() {
   files.clear();
@@ -50,6 +71,13 @@ void FileBrowserActivity::loadFiles() {
       if (mode == Mode::PickFirmware) {
         // Firmware picker: only show .bin files.
         if (FsHelpers::checkFileExtension(filename, ".bin")) {
+          files.emplace_back(filename);
+        }
+      } else if (mode == Mode::PickBook) {
+        // Book picker: only formats the reader can actually open, so an image
+        // or an unsupported file cannot become a reading-plan target.
+        if (FsHelpers::hasEpubExtension(filename) || FsHelpers::hasXtcExtension(filename) ||
+            FsHelpers::hasTxtExtension(filename) || FsHelpers::hasMarkdownExtension(filename)) {
           files.emplace_back(filename);
         }
       } else if (FsHelpers::hasEpubExtension(filename) || FsHelpers::hasXtcExtension(filename) ||
@@ -91,10 +119,11 @@ void FileBrowserActivity::onEnter() {
 
     const auto pos = oldPath.find_last_of('/');
     const std::string fileName = oldPath.substr(pos + 1);
-    selectorIndex = findEntry(fileName);
+    selectorIndex = findEntry(fileName) + (showsOpdsEntry() ? 1 : 0);
   } else {
     loadFiles();
   }
+  clampSelector();
 
   requestUpdate();
 }
@@ -211,13 +240,21 @@ void FileBrowserActivity::loop() {
       lockNextConfirmRelease = false;
       return;
     }
-    if (files.empty()) return;
+    const int total = entryCount();
+    if (total <= 0) return;
 
-    const std::string& entry = files[selectorIndex];
+    if (selectorIndex == 0 && showsOpdsEntry()) {
+      activityManager.goToOpds();
+      return;
+    }
+
+    const size_t fileIndex = fileIndexFor(selectorIndex);
+    if (fileIndex >= files.size()) return;
+    const std::string& entry = files[fileIndex];
     bool isDirectory = (entry.back() == '/');
 
-    // Firmware picker: select file -> return path; navigate into directories normally.
-    if (mode == Mode::PickFirmware && !isDirectory) {
+    // Pickers return the selected file; directories keep navigating normally.
+    if (mode != Mode::Books && !isDirectory) {
       std::string cleanBasePath = basepath;
       if (cleanBasePath.back() != '/') cleanBasePath += "/";
       ActivityResult res{FilePathResult{cleanBasePath + entry}};
@@ -239,13 +276,8 @@ void FileBrowserActivity::loop() {
           if (removeDirFile(fullPath)) {
             LOG_DBG("FileBrowser", "Deleted successfully");
             loadFiles();
-            if (files.empty()) {
-              selectorIndex = 0;
-            } else if (selectorIndex >= files.size()) {
-              // Move selection to the new "last" item
-              selectorIndex = files.size() - 1;
-            }
-
+            // Move selection to the new "last" item when the deleted one was last.
+            clampSelector();
             requestUpdate(true);
           } else {
             LOG_ERR("FileBrowser", "Failed to delete: %s", fullPath.c_str());
@@ -287,11 +319,12 @@ void FileBrowserActivity::loop() {
 
         const auto pos = oldPath.find_last_of('/');
         const std::string dirName = oldPath.substr(pos + 1) + "/";
-        selectorIndex = findEntry(dirName);
+        selectorIndex = findEntry(dirName) + (showsOpdsEntry() ? 1 : 0);
+        clampSelector();
 
         requestUpdate();
-      } else if (mode == Mode::PickFirmware) {
-        // Firmware picker at root: cancel back to caller instead of going home.
+      } else if (mode != Mode::Books) {
+        // A picker at root cancels back to its caller instead of going home.
         ActivityResult res;
         res.isCancelled = true;
         setResult(std::move(res));
@@ -302,7 +335,7 @@ void FileBrowserActivity::loop() {
     }
   }
 
-  int listSize = static_cast<int>(files.size());
+  const int listSize = entryCount();
   buttonNavigator.onNextPress([this, listSize] {
     selectorIndex = ButtonNavigator::nextIndex(static_cast<int>(selectorIndex), listSize);
     requestUpdate();
@@ -351,10 +384,14 @@ void FileBrowserActivity::render(RenderLock&&) {
   const auto pageHeight = renderer.getScreenHeight();
   const auto& metrics = UITheme::getInstance().getMetrics();
 
-  std::string folderName =
-      (mode == Mode::PickFirmware)
-          ? std::string(tr(STR_SELECT_FIRMWARE_FILE))
-          : ((basepath == "/") ? std::string(tr(STR_SD_CARD)) : basepath.substr(basepath.rfind('/') + 1));
+  std::string folderName;
+  if (mode == Mode::PickFirmware) {
+    folderName = tr(STR_SELECT_FIRMWARE_FILE);
+  } else if (mode == Mode::PickBook) {
+    folderName = tr(STR_TARGET_BOOK);
+  } else {
+    folderName = (basepath == "/") ? std::string(tr(STR_SD_CARD)) : basepath.substr(basepath.rfind('/') + 1);
+  }
   GUI.drawHeader(renderer, Rect{0, metrics.topPadding, pageWidth, metrics.headerHeight}, folderName.c_str());
 
   const int pathLineHeight = renderer.getLineHeight(SMALL_FONT_ID);
@@ -362,15 +399,28 @@ void FileBrowserActivity::render(RenderLock&&) {
   const int contentTop = metrics.topPadding + metrics.headerHeight + metrics.verticalSpacing;
   const int contentHeight =
       pageHeight - contentTop - metrics.buttonHintsHeight - metrics.verticalSpacing - pathReserved;
-  if (files.empty()) {
+  const int total = entryCount();
+  const bool hasOpds = showsOpdsEntry();
+  if (total == 0) {
     const char* emptyMsg = (mode == Mode::PickFirmware) ? tr(STR_NO_BIN_FILES) : tr(STR_NO_FILES_FOUND);
     renderer.drawText(UI_10_FONT_ID, metrics.contentSidePadding, contentTop + 20, emptyMsg);
   } else {
     GUI.drawList(
-        renderer, Rect{0, contentTop, pageWidth, contentHeight}, files.size(), selectorIndex,
-        [this](int index) { return getFileName(files[index]); }, nullptr,
-        [this](int index) { return UITheme::getFileIcon(files[index]); },
-        [this](int index) { return getFileExtension(files[index]); }, false);
+        renderer, Rect{0, contentTop, pageWidth, contentHeight}, total, selectorIndex,
+        [this, hasOpds](int index) {
+          if (hasOpds && index == 0) return std::string(tr(STR_OPDS_BROWSER));
+          return getFileName(files[fileIndexFor(index)]);
+        },
+        nullptr,
+        [this, hasOpds](int index) {
+          if (hasOpds && index == 0) return static_cast<UIIcon>(Library);
+          return UITheme::getFileIcon(files[fileIndexFor(index)]);
+        },
+        [this, hasOpds](int index) {
+          if (hasOpds && index == 0) return std::string();
+          return getFileExtension(files[fileIndexFor(index)]);
+        },
+        false);
   }
 
   // Full path display
@@ -401,13 +451,15 @@ void FileBrowserActivity::render(RenderLock&&) {
   }
 
   // Help text
-  const char* backLabel = (basepath == "/") ? (mode == Mode::PickFirmware ? tr(STR_BACK) : tr(STR_HOME)) : tr(STR_BACK);
-  // In PickFirmware mode, Confirm on a .bin returns the path to the caller (not "open"); show
-  // STR_SELECT instead. Directories in the same picker still descend, so keep STR_OPEN there.
-  const bool selectingFirmwareFile = mode == Mode::PickFirmware && !files.empty() && files[selectorIndex].back() != '/';
-  const char* confirmLabel = files.empty() ? "" : (selectingFirmwareFile ? tr(STR_SELECT) : tr(STR_OPEN));
-  const auto labels = mappedInput.mapLabels(backLabel, confirmLabel, files.empty() ? "" : tr(STR_DIR_UP),
-                                            files.empty() ? "" : tr(STR_DIR_DOWN));
+  const char* backLabel = (basepath == "/") ? (mode == Mode::Books ? tr(STR_HOME) : tr(STR_BACK)) : tr(STR_BACK);
+  // In a picker, Confirm on a file returns the path to the caller (not "open");
+  // show STR_SELECT instead. Directories in the same picker still descend, so
+  // keep STR_OPEN there.
+  const bool selectingFile =
+      mode != Mode::Books && total > 0 && selectorIndex < files.size() && files[selectorIndex].back() != '/';
+  const char* confirmLabel = total == 0 ? "" : (selectingFile ? tr(STR_SELECT) : tr(STR_OPEN));
+  const auto labels = mappedInput.mapLabels(backLabel, confirmLabel, total == 0 ? "" : tr(STR_DIR_UP),
+                                            total == 0 ? "" : tr(STR_DIR_DOWN));
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
 
   renderer.displayBuffer();
@@ -416,5 +468,7 @@ void FileBrowserActivity::render(RenderLock&&) {
 size_t FileBrowserActivity::findEntry(const std::string& name) const {
   for (size_t i = 0; i < files.size(); i++)
     if (files[i] == name) return i;
-  return 0;
+  // Not found (the entry vanished since the last listing): land on the last
+  // real file rather than index 0, which is the OPDS pseudo-row at the root.
+  return files.size();
 }

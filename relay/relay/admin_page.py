@@ -10,38 +10,139 @@ default. On a headless Ubuntu box use an SSH tunnel:
 
 When RELAY_ADMIN_TOKEN is set the page also accepts
 `?token=<admin-token>` / `X-Admin-Token:` so an operator who knows the admin
-secret can read it remotely. nginx configs deliberately do not proxy /admin.
+secret can read it remotely. Both shipped nginx sites expose /admin behind
+that token with a request-rate limit (limit_req); a proxied request is not the
+host operator, see _client_address below.
+
+Capacity is managed here too: /admin/settings reads and writes the runtime
+limits (session and socket ceilings, idle timeout, TTS concurrency) and offers
+values computed from the host's cores and free memory. Saving applies
+immediately — no restart, no release swap.
+
+The admin secret is throttled per client address (ratelimit.py): it is a
+long-lived token that can arrive in a URL, so it must not be guessable at
+network speed. Responses are no-store and unframeable for the same reason.
 """
 
 from __future__ import annotations
 
 import ipaddress
+import logging
+import os
+import platform
 import socket
+import time
 
-from fastapi import BackgroundTasks, FastAPI, Request
+from fastapi import BackgroundTasks, FastAPI, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse
 from starlette.datastructures import UploadFile as StarletteUploadFile
 
-from . import SERVICE_NAME, __version__, library_api
+from . import SERVICE_NAME, __version__, admin_ui, library_api, metrics, ratelimit, runtime, tts
+from .auth import constant_time_eq
 from .config import Settings, get_settings
+from .providers import pool
+
+log = logging.getLogger("relay.admin")
 
 LOOPBACK_HOSTS = {"127.0.0.1", "::1", "::ffff:127.0.0.1"}
 DEFAULT_DEVICE_ID = "reading-companion-001"
+# Sample text for the admin page's 试听 buttons: long enough to hear the prosody.
+PREVIEW_TEXT_ZH = "这是一段试听：音色、语速、音量和音调都按当前设置朗读。"
+PREVIEW_TEXT_EN = "This is a preview: voice, rate, volume and pitch follow the current settings."
+# The page shows a device token, so no browser or proxy may keep a copy. A
+# referrer is suppressed because the admin token can arrive in the URL, and
+# framing is refused so the token cannot be clicked through on another site.
+SECURITY_HEADERS = {
+    "Cache-Control": "no-store",
+    "Referrer-Policy": "no-referrer",
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+}
+
+
+def _client_address(request: Request) -> tuple[str, bool]:
+    """(client address, is_loopback) with the proxy chain taken into account.
+
+    uvicorn binds 127.0.0.1 and nginx is the only way in from outside, so a
+    request that arrives on loopback *with* a forwarding header came through
+    the proxy and is not the host operator. Trusting the peer address alone
+    would turn every proxied request into a loopback request and skip the token
+    check entirely. The nginx locations set X-Real-IP / X-Forwarded-For with
+    plain proxy_set_header (not $proxy_add_x_forwarded_for), so nginx overwrites
+    whatever the client sent: a client cannot claim to be 127.0.0.1.
+
+    A direct request (SSH tunnel, local curl) carries neither header and is
+    still the host operator.
+    """
+    forwarded = (request.headers.get("x-real-ip") or "").strip()
+    if not forwarded:
+        # The shipped sites overwrite X-Forwarded-For with $remote_addr (one
+        # entry). A deployment that appends ($proxy_add_x_forwarded_for) puts
+        # the real peer last and leaves the client's own claim leftmost, so
+        # the last entry is the one a client cannot choose.
+        forwarded = (request.headers.get("x-forwarded-for") or "").split(",")[-1].strip()
+    if forwarded:
+        try:
+            address = str(ipaddress.ip_address(forwarded))
+        except ValueError:
+            # A malformed header must not be read as "no header": an
+            # unparseable claimed address is treated as remote.
+            return forwarded[:64], False
+        return address, ipaddress.ip_address(address).is_loopback
+    client = request.client
+    peer = client.host if client is not None else ""
+    return peer, peer in LOOPBACK_HOSTS
 
 
 def _is_loopback(request: Request) -> bool:
+    return _client_address(request)[1]
+
+
+def _client_key(request: Request) -> str:
+    return _client_address(request)[0] or "unknown"
+
+
+def _proxy_authenticated(request: Request) -> bool:
+    """nginx already required HTTP basic auth for this request.
+
+    The 8443 site (TLS + basic auth) proxies /admin to the loopback port and
+    marks the request; the relay cannot verify a password itself. The marker
+    is honoured only from the loopback peer, and every token-gated location
+    overwrites the header with an empty value, so a client on the public port
+    cannot smuggle it in.
+    """
+    if (request.headers.get("x-admin-proxy") or "").strip() != "1":
+        return False
     client = request.client
     return client is not None and client.host in LOOPBACK_HOSTS
 
 
 def _authorized(request: Request, settings: Settings) -> bool:
+    """Loopback, or a valid admin token from an address that is not locked out.
+
+    A blocked address answers 403 even with the correct token: letting the right
+    guess through after the lockout would defeat the only purpose the limit has.
+    """
+    key = _client_key(request)
+    if ratelimit.admin_auth.blocked(key):
+        metrics.admin_auth_failures_total.labels(reason="blocked").inc()
+        return False
+    if _proxy_authenticated(request):
+        ratelimit.admin_auth.clear(key)
+        return True
     if _is_loopback(request):
+        ratelimit.admin_auth.clear(key)
         return True
     token = settings.relay_admin_token
     if not token:
         return False
-    supplied = request.headers.get("x-admin-token") or request.query_params.get("token")
-    return supplied == token
+    supplied = request.headers.get("x-admin-token") or request.query_params.get("token") or ""
+    if supplied and constant_time_eq(supplied, token):
+        ratelimit.admin_auth.clear(key)
+        return True
+    metrics.admin_auth_failures_total.labels(reason="mismatch" if supplied else "missing").inc()
+    ratelimit.admin_auth.fail(key)
+    return False
 
 
 def _lan_ips() -> list[str]:
@@ -135,397 +236,8 @@ def _status(settings: Settings, devices: list[dict] | None = None) -> dict:
     }
 
 
-ADMIN_HTML = """<!doctype html>
-<html lang="zh-CN">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Voice Relay - 部署状态</title>
-<style>
-  :root { color-scheme: light dark; --fg:#1a1a1a; --bg:#f6f6f4; --card:#fff; --muted:#666; --line:#ddd; --ok:#1a7f37; --warn:#9a6700; --bad:#b42318; }
-  @media (prefers-color-scheme: dark) { :root { --fg:#e6e6e3; --bg:#141414; --card:#1e1e1e; --muted:#9a9a96; --line:#333; --ok:#4ade80; --warn:#fbbf24; --bad:#f87171; } }
-  * { box-sizing: border-box; }
-  body { margin:0; font:15px/1.5 -apple-system, "Segoe UI", "Noto Sans SC", sans-serif; color:var(--fg); background:var(--bg); }
-  header { display:flex; align-items:center; gap:12px; padding:20px 24px 0; max-width:760px; margin:0 auto; }
-  h1 { font-size:20px; margin:0; flex:1; }
-  .badge { font-size:13px; padding:4px 10px; border-radius:999px; border:1px solid var(--line); background:var(--card); }
-  .badge.ok { color:var(--ok); border-color:var(--ok); }
-  .badge.warn { color:var(--warn); border-color:var(--warn); }
-  main { max-width:760px; margin:0 auto; padding:16px 24px 40px; display:grid; gap:14px; }
-  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:16px 18px; }
-  h2 { font-size:15px; margin:0 0 12px; }
-  h2 small { color:var(--muted); font-weight:400; margin-left:6px; }
-  label { display:block; margin:10px 0 2px; color:var(--muted); font-size:12px; }
-  .row { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
-  code { font:13px/1.6 ui-monospace, "Cascadia Mono", Consolas, monospace; word-break:break-all; flex:1; min-width:0; }
-  button { font:13px inherit; padding:5px 12px; border-radius:8px; border:1px solid var(--line); background:transparent; color:var(--fg); cursor:pointer; }
-  button:hover { border-color:var(--muted); }
-  input[type="password"], input[type="text"] { width:100%; margin-top:2px; padding:7px 10px; border:1px solid var(--line); border-radius:8px; background:var(--bg); color:var(--fg); font:13px ui-monospace, "Cascadia Mono", Consolas, monospace; }
-  .chips { display:flex; gap:8px; flex-wrap:wrap; }
-  .device { border-top:1px solid var(--line); padding:10px 0; }
-  .device:first-of-type { border-top:0; }
-  .device-head { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
-  .device-id { font:600 13px ui-monospace, "Cascadia Mono", Consolas, monospace; word-break:break-all; }
-  .device-actions { margin-left:auto; display:flex; gap:6px; }
-  .device-meta { color:var(--muted); font-size:12px; margin-top:3px; word-break:break-all; }
-  .book { border-top:1px solid var(--line); padding:10px 0; }
-  .book:first-of-type { border-top:0; }
-  .book-head { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
-  .book-title { font-weight:600; font-size:14px; word-break:break-word; }
-  .book-actions { margin-left:auto; }
-  .book-meta { color:var(--muted); font-size:12px; margin-top:3px; word-break:break-all; }
-  .annotation { border-top:1px solid var(--line); padding:10px 0; }
-  .annotation:first-of-type { border-top:0; }
-  .annotation-quote { font-size:13px; border-left:3px solid var(--line); padding-left:10px; margin:4px 0; }
-  .annotation-meta { color:var(--muted); font-size:12px; word-break:break-all; }
-  .device-form-title { color:var(--muted); font-weight:400; margin-left:6px; }
-  .chip { font-size:12px; padding:3px 9px; border-radius:999px; border:1px solid var(--line); }
-  .chip.ok { color:var(--ok); border-color:var(--ok); }
-  .chip.warn { color:var(--warn); border-color:var(--warn); }
-  .chip.bad { color:var(--bad); border-color:var(--bad); }
-  .hint { color:var(--muted); font-size:13px; margin:10px 0 0; }
-  .kv { display:grid; grid-template-columns:150px 1fr; gap:4px 12px; font-size:13px; }
-  .kv span:nth-child(odd) { color:var(--muted); }
-  footer { max-width:760px; margin:0 auto; padding:0 24px 30px; color:var(--muted); font-size:12px; }
-  #toast { position:fixed; left:50%; bottom:24px; transform:translateX(-50%); background:var(--fg); color:var(--bg); padding:8px 16px; border-radius:999px; font-size:13px; opacity:0; transition:opacity .2s; pointer-events:none; }
-  #toast.show { opacity:1; }
-</style>
-</head>
-<body>
-<header>
-  <h1>Reading Companion Voice Relay</h1>
-  <span id="badge" class="badge">连接中…</span>
-</header>
-<main>
-  <section class="card">
-    <h2>设备配置 <small>注册表非空时显示第一台受管设备，否则为环境变量回退</small></h2>
-    <label>Relay URL</label>
-    <div class="row"><code id="relayUrl">…</code><button data-copy="relayUrl">复制</button></div>
-    <label>Device ID</label>
-    <div class="row"><code id="deviceId">…</code><button data-copy="deviceId">复制</button></div>
-    <label>Token</label>
-    <div class="row">
-      <code id="deviceToken">••••••••••••</code>
-      <button id="reveal" type="button">显示</button>
-      <button data-copy="tokenValue" type="button">复制</button>
-    </div>
-    <p class="hint">首次使用可在下方“设备管理”新增设备；设备用现有 URL / Token / Device ID 认证后会拉取服务端配置。新增设备后，未登记的 Device ID 将不能访问 relay。</p>
-  </section>
+ADMIN_HTML = admin_ui.PAGE
 
-  <section class="card">
-    <h2>设备管理 <small>服务端保存 Relay URL / Token / Device ID</small></h2>
-    <div id="deviceList"><p class="hint">加载中…</p></div>
-    <form id="deviceForm" autocomplete="off">
-      <h2 style="margin-top:16px">新增 / 编辑设备 <span class="device-form-title" id="deviceFormTitle"></span></h2>
-      <label for="device-id">Device ID</label>
-      <input type="text" id="device-id" placeholder="onepage-001" spellcheck="false">
-      <label for="device-name">名称（可选）</label>
-      <input type="text" id="device-name" placeholder="客厅阅读器" spellcheck="false">
-      <label for="device-url">Relay URL</label>
-      <input type="text" id="device-url" placeholder="ws://host:8080/api/v1/voice/stream" spellcheck="false">
-      <label for="device-token">Token（新增留空自动生成；编辑留空保持不变）</label>
-      <input type="text" id="device-token" spellcheck="false">
-      <div class="row" style="margin-top:10px">
-        <button id="deviceSave" type="submit">保存设备</button>
-        <button id="deviceNew" type="button">新增设备</button>
-      </div>
-      <p class="hint">设备先用现有的 URL / Token / Device ID 认证，之后可从 <code>/api/v1/device/config</code> 拉取这里的配置；Token 变更后有 15 分钟旧 Token 过渡期。</p>
-    </form>
-  </section>
-
-  <section class="card">
-    <h2>阅读书库 <small>上传 EPUB/TXT，服务端解析段落并建立引用索引</small></h2>
-    <form id="bookForm" autocomplete="off">
-      <label for="book-file">书籍文件（EPUB / TXT，最大 64 MiB）</label>
-      <input type="file" id="book-file" accept=".epub,.txt">
-      <label for="book-title">标题（可选，缺省取文件名/元数据）</label>
-      <input type="text" id="book-title" spellcheck="false">
-      <label for="book-author">作者（可选）</label>
-      <input type="text" id="book-author" spellcheck="false">
-      <div class="row" style="margin-top:10px">
-        <button id="bookUpload" type="submit">上传并索引</button>
-        <button id="bookRefresh" type="button">刷新列表</button>
-      </div>
-      <p class="hint">上传后服务端解析 &lt;p&gt;/&lt;li&gt; 段落并建立 FTS5 索引；同一文件（SHA-256 相同）不会重复解析。</p>
-      <p class="hint">隐私：服务端不保存原始语音；引用、批注与 AI 摘要只保存文本。</p>
-    </form>
-    <div id="bookList"><p class="hint">加载中…</p></div>
-  </section>
-
-  <section class="card">
-    <h2>笔记与引用 <small>只读；由设备同步写入</small></h2>
-    <div id="annotationList"><p class="hint">加载中…</p></div>
-  </section>
-
-  <section class="card">
-    <h2>服务状态</h2>
-    <div class="chips" id="providers"></div>
-    <div class="kv" style="margin-top:12px">
-      <span>版本</span><span id="version">…</span>
-      <span>运行环境</span><span id="env">…</span>
-      <span>监听</span><span id="listen">…</span>
-      <span>局域网地址</span><span id="lanIps">…</span>
-    </div>
-    <p class="hint" id="mockHint" hidden>当前为 mock 模式：语音回合返回固定文本。在配置文件中填入 DashScope API Key 并重启服务即可切换真实语音。</p>
-    <p class="hint" id="tlsHint" hidden>设备走 ws:// 明文连接。若经公网使用，请通过 nginx/Caddy 提供 wss:// 并在设备上填写域名地址。</p>
-  </section>
-
-  <section class="card">
-    <h2>并发限制</h2>
-    <div class="chips" id="limits"></div>
-    <p class="hint">多台阅读器可共用本中继；每个设备同时只跑一个语音会话。</p>
-  </section>
-</main>
-<footer>本页面仅允许从本机访问（127.0.0.1 / ::1）。Windows 服务：ReadingCompanionVoiceRelay。</footer>
-<div id="toast"></div>
-<script>
-let tokenValue = "";
-const adminToken = new URLSearchParams(location.search).get("token") || "";
-const adminHeaders = adminToken ? { "X-Admin-Token": adminToken } : {};
-const $ = (id) => document.getElementById(id);
-function chip(cls, text) { const el = document.createElement("span"); el.className = "chip " + cls; el.textContent = text; return el; }
-function providerChip(name, value) {
-  const cls = value === "configured" || value === "mock" || value === "local" ? "ok" : (value === "missing_config" || value === "local_missing_data" ? "bad" : "warn");
-  return chip(cls, name + ": " + value);
-}
-function toast(text) { const el = $("toast"); el.textContent = text; el.classList.add("show"); setTimeout(() => el.classList.remove("show"), 1400); }
-async function copyText(text, label) {
-  try { await navigator.clipboard.writeText(text); toast(label + " 已复制"); }
-  catch (e) { const ta = document.createElement("textarea"); ta.value = text; document.body.appendChild(ta); ta.select(); document.execCommand("copy"); ta.remove(); toast(label + " 已复制"); }
-}
-function escapeHtml(value) {
-  return String(value == null ? "" : value).replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
-}
-let deviceRows = [];
-function deviceFormReset() {
-  for (const id of ["device-id", "device-name", "device-url", "device-token"]) $(id).value = "";
-  $("device-id").readOnly = false;
-  $("deviceFormTitle").textContent = "";
-}
-function deviceEdit(device) {
-  $("device-id").value = device.deviceId || "";
-  $("device-id").readOnly = true;
-  $("device-name").value = device.name || "";
-  $("device-url").value = device.relayUrl || "";
-  $("device-token").value = device.deviceToken || "";
-  $("deviceFormTitle").textContent = "· " + (device.deviceId || "");
-  $("deviceForm").scrollIntoView({ behavior: "smooth", block: "nearest" });
-}
-function renderDevices(devices) {
-  deviceRows = devices || [];
-  const root = $("deviceList");
-  root.replaceChildren();
-  if (!deviceRows.length) {
-    const hint = document.createElement("p");
-    hint.className = "hint";
-    hint.textContent = "还没有服务端设备，当前使用环境变量中的默认 Token。新增一台设备后，设备配置以本页为准。";
-    root.appendChild(hint);
-    return;
-  }
-  for (const device of deviceRows) {
-    const row = document.createElement("div");
-    row.className = "device";
-    const token = device.deviceToken ? "••••••••" : "(未配置)";
-    row.innerHTML =
-      '<div class="device-head"><span class="device-id">' + escapeHtml(device.deviceId) + "</span>" +
-      '<span class="device-actions"><button type="button" data-device-action="edit">编辑</button><button type="button" data-device-action="delete">删除</button></span></div>' +
-      '<div class="device-meta">' + escapeHtml(device.name || "未命名") + " · Token " + token +
-      (device.relayUrl ? " · " + escapeHtml(device.relayUrl) : "") + "</div>";
-    row.querySelector('[data-device-action="edit"]').addEventListener("click", () => deviceEdit(device));
-    row.querySelector('[data-device-action="delete"]').addEventListener("click", () => deleteDevice(device.deviceId));
-    root.appendChild(row);
-  }
-}
-async function devicesRefresh() {
-  try {
-    const res = await fetch("/admin/devices", { cache: "no-store", headers: adminHeaders });
-    if (!res.ok) throw new Error(String(res.status));
-    const body = await res.json();
-    renderDevices(body.devices || []);
-  } catch (e) {
-    $("deviceList").innerHTML = '<p class="hint">设备列表读取失败</p>';
-  }
-}
-async function deleteDevice(deviceId) {
-  if (!confirm("删除设备 " + deviceId + "？删除后该设备不能再访问 relay。")) return;
-  const res = await fetch("/admin/devices?deviceId=" + encodeURIComponent(deviceId), { method: "DELETE", headers: adminHeaders });
-  const body = await res.json().catch(() => ({}));
-  if (!res.ok || !body.ok) { toast(body.message || "删除失败"); return; }
-  toast("设备已删除");
-  deviceFormReset();
-  devicesRefresh();
-}
-async function saveDevice() {
-  const deviceId = $("device-id").value.trim();
-  if (!/^[A-Za-z0-9._-]{1,64}$/.test(deviceId)) { toast("Device ID 只能包含字母、数字、. _ -"); return; }
-  const body = {
-    deviceId,
-    name: $("device-name").value.trim(),
-    relayUrl: $("device-url").value.trim(),
-    deviceToken: $("device-token").value.trim()
-  };
-  const res = await fetch("/admin/devices", {
-    method: "POST", headers: { ...adminHeaders, "Content-Type": "application/json" }, body: JSON.stringify(body)
-  });
-  const result = await res.json().catch(() => ({}));
-  if (!res.ok || !result.ok) { toast(result.message || "保存失败"); return; }
-  toast("设备已保存");
-  deviceFormReset();
-  devicesRefresh();
-}
-function statusClass(status) {
-  if (status === "ready") return "ok";
-  if (status === "failed") return "bad";
-  return "warn";
-}
-function renderBooks(books) {
-  const root = $("bookList");
-  root.replaceChildren();
-  if (!books.length) {
-    const hint = document.createElement("p");
-    hint.className = "hint";
-    hint.textContent = "书库为空。上传一本 EPUB/TXT 后，设备即可进行有引用的问答。";
-    root.appendChild(hint);
-    return;
-  }
-  for (const book of books) {
-    const row = document.createElement("div");
-    row.className = "book";
-    const percent = Math.round((book.progress || 0) * 100);
-    const error = book.error ? " · " + escapeHtml(book.error.code + ": " + book.error.message) : "";
-    row.innerHTML =
-      '<div class="book-head"><span class="book-title">' + escapeHtml(book.title || book.book_id) + "</span>" +
-      '<span class="chip ' + statusClass(book.status) + '">' + escapeHtml(book.status) + " " + percent + "%</span>" +
-      '<span class="book-actions"><button type="button" data-book-delete="' + escapeHtml(book.book_id) + '">删除</button></span></div>' +
-      '<div class="book-meta">' + escapeHtml(book.author || "未知作者") + " · " + escapeHtml(book.book_id) +
-      " · " + book.chapters + " 章 / " + book.passages + " 段" + error + "</div>";
-    row.querySelector("[data-book-delete]").addEventListener("click", () => deleteBook(book.book_id, book.title));
-    root.appendChild(row);
-  }
-}
-function renderAnnotations(items) {
-  const root = $("annotationList");
-  root.replaceChildren();
-  if (!items.length) {
-    const hint = document.createElement("p");
-    hint.className = "hint";
-    hint.textContent = "还没有同步上来的笔记或引用。";
-    root.appendChild(hint);
-    return;
-  }
-  for (const item of items) {
-    const row = document.createElement("div");
-    row.className = "annotation";
-    row.innerHTML =
-      '<div class="annotation-quote">' + escapeHtml(item.quote || "(无引用原文)") + "</div>" +
-      (item.note ? '<div class="annotation-quote">' + escapeHtml(item.note) + "</div>" : "") +
-      '<div class="annotation-meta">' + escapeHtml(item.kind) + " · " + escapeHtml(item.book_id) +
-      " · " + escapeHtml(item.passage_id || "无段落") + " · " + escapeHtml(item.updated_at) + "</div>";
-    root.appendChild(row);
-  }
-}
-async function libraryRefresh() {
-  try {
-    const res = await fetch("/admin/library", { cache: "no-store", headers: adminHeaders });
-    if (!res.ok) throw new Error(String(res.status));
-    const body = await res.json();
-    renderBooks(body.books || []);
-    renderAnnotations(body.annotations || []);
-  } catch (e) {
-    $("bookList").innerHTML = '<p class="hint">书库读取失败</p>';
-    $("annotationList").innerHTML = '<p class="hint">笔记读取失败</p>';
-  }
-}
-async function deleteBook(bookId, title) {
-  if (!confirm("删除《" + (title || bookId) + "》？服务端会隐藏这本书，设备和历史笔记不会被立即清除。")) return;
-  const res = await fetch("/admin/library/books?bookId=" + encodeURIComponent(bookId), { method: "DELETE", headers: adminHeaders });
-  const body = await res.json().catch(() => ({}));
-  if (!res.ok || !body.ok) { toast(body.message || "删除失败"); return; }
-  toast("书籍已删除");
-  libraryRefresh();
-}
-async function uploadBook(ev) {
-  ev.preventDefault();
-  const file = $("book-file").files[0];
-  if (!file) { toast("请选择 EPUB 或 TXT 文件"); return; }
-  const form = new FormData();
-  form.append("file", file);
-  form.append("title", $("book-title").value.trim());
-  form.append("author", $("book-author").value.trim());
-  const button = $("bookUpload");
-  button.disabled = true;
-  button.textContent = "上传中…";
-  try {
-    const res = await fetch("/admin/library/upload", { method: "POST", headers: adminHeaders, body: form });
-    const body = await res.json().catch(() => ({}));
-    if (!res.ok || !body.ok) { toast(body.message || body.error || "上传失败"); return; }
-    toast(body.duplicate ? "该书已存在，未重复解析" : "上传成功，正在索引");
-    $("bookForm").reset();
-    libraryRefresh();
-  } finally {
-    button.disabled = false;
-    button.textContent = "上传并索引";
-  }
-}
-async function refresh() {
-  try {
-    const res = await fetch("/admin/status", { cache: "no-store", headers: adminHeaders });
-    if (!res.ok) throw new Error(String(res.status));
-    const s = await res.json();
-    $("badge").textContent = s.ready ? "运行中 · 已就绪" : "运行中 · 配置不完整";
-    $("badge").className = "badge " + (s.ready ? "ok" : "warn");
-    $("relayUrl").textContent = s.relayUrl;
-    $("deviceId").textContent = s.deviceId || "(未配置)";
-    tokenValue = s.deviceToken || "";
-    $("deviceToken").textContent = tokenValue ? "••••••••••••" : "(未配置)";
-    $("version").textContent = s.version + " (" + s.relayVersion + ")";
-    $("env").textContent = s.env;
-    $("listen").textContent = s.bind + ":" + s.port;
-    $("lanIps").textContent = (s.lanIps && s.lanIps.length) ? s.lanIps.join(", ") : "未检测到";
-    const providers = $("providers"); providers.replaceChildren(
-      providerChip("ASR", s.status.asr), providerChip("LLM", s.status.llm),
-      providerChip("字典", s.status.dict), providerChip("生图", s.status.t2i));
-    $("mockHint").hidden = !(s.status.asr === "mock" || s.status.llm === "mock");
-    $("tlsHint").hidden = !s.relayUrl.startsWith("ws://");
-    const limits = $("limits"); limits.replaceChildren(
-      chip("", "全局会话 " + s.limits.maxSessions),
-      chip("", "单设备会话 " + s.limits.maxSessionsPerDevice),
-      chip("", "WebSocket 上限 " + s.limits.maxConnections),
-      chip("", "空闲回收 " + s.limits.idleTimeoutSeconds + "s"));
-  } catch (e) {
-    $("badge").textContent = "无法连接";
-    $("badge").className = "badge warn";
-  }
-}
-document.addEventListener("click", (ev) => {
-  const btn = ev.target.closest("button[data-copy]");
-  if (!btn) return;
-  const what = btn.getAttribute("data-copy");
-  if (what === "tokenValue") { if (tokenValue) copyText(tokenValue, "Token"); else toast("Token 未配置"); return; }
-  const el = $(what); if (el) copyText(el.textContent, what === "relayUrl" ? "Relay URL" : "Device ID");
-});
-$("reveal").addEventListener("click", () => {
-  if (!tokenValue) { toast("Token 未配置"); return; }
-  const el = $("deviceToken");
-  const shown = el.dataset.shown === "1";
-  el.textContent = shown ? "••••••••••••" : tokenValue;
-  el.dataset.shown = shown ? "0" : "1";
-  $("reveal").textContent = shown ? "显示" : "隐藏";
-});
-$("deviceForm").addEventListener("submit", (ev) => { ev.preventDefault(); saveDevice(); });
-$("deviceNew").addEventListener("click", deviceFormReset);
-$("bookForm").addEventListener("submit", uploadBook);
-$("bookRefresh").addEventListener("click", libraryRefresh);
-refresh();
-devicesRefresh();
-libraryRefresh();
-setInterval(refresh, 5000);
-setInterval(devicesRefresh, 30000);
-setInterval(libraryRefresh, 15000);
-</script>
-</body>
-</html>
-"""
 
 
 def register_admin_routes(app: FastAPI) -> None:
@@ -538,7 +250,7 @@ def register_admin_routes(app: FastAPI) -> None:
                 "(127.0.0.1). Use an SSH tunnel or set RELAY_ADMIN_TOKEN.</p>",
                 status_code=403,
             )
-        return HTMLResponse(ADMIN_HTML)
+        return HTMLResponse(ADMIN_HTML, headers=SECURITY_HEADERS)
 
     @app.get("/admin/status")
     async def admin_status(request: Request):
@@ -547,7 +259,152 @@ def register_admin_routes(app: FastAPI) -> None:
             return JSONResponse(status_code=403, content={"error": "forbidden"})
         store = getattr(request.app.state, "devices", None)
         devices = store.list() if store is not None else []
-        return JSONResponse(content=_status(settings, devices))
+        started = getattr(request.app.state, "started_monotonic", None)
+        # The payload carries a device token: no proxy or browser may keep it.
+        return JSONResponse(
+            content={
+                **_status(settings, devices),
+                "uptimeSeconds": int(time.monotonic() - started) if started else None,
+                "pid": os.getpid(),
+                "python": platform.python_version(),
+                "platform": platform.platform(),
+            },
+            headers=SECURITY_HEADERS,
+        )
+
+    @app.get("/admin/metrics")
+    async def admin_metrics(request: Request):
+        """Counters and latencies for the page's telemetry section."""
+        settings = get_settings()
+        if not _authorized(request, settings):
+            return JSONResponse(status_code=403, content={"ok": False, "error": "forbidden"})
+        started = getattr(request.app.state, "started_monotonic", None)
+        return JSONResponse(
+            content={
+                "ok": True,
+                "samples": metrics.snapshot(),
+                "cache": tts.cache_stats(settings),
+                "uptimeSeconds": int(time.monotonic() - started) if started else None,
+            },
+            headers=SECURITY_HEADERS,
+        )
+
+    @app.get("/admin/tts/preview")
+    async def admin_tts_preview(request: Request):
+        """One MP3 of the page's unsaved voice and prosody, for 试听.
+
+        Nothing is written to runtime.json: the operator hears the pending
+        values before deciding to save them.
+        """
+        settings = get_settings()
+        if not _authorized(request, settings):
+            return JSONResponse(status_code=403, content={"ok": False, "error": "forbidden"})
+        query = request.query_params
+        try:
+            voice = runtime.check_tts_value("voice", query.get("voice"))
+            rate = runtime.check_tts_value("percent", query.get("rate") or "+0%")
+            volume = runtime.check_tts_value("percent", query.get("volume") or "+0%")
+            pitch = runtime.check_tts_value("pitch", query.get("pitch") or "+0Hz")
+        except ValueError as exc:
+            return JSONResponse(
+                status_code=400,
+                content={"ok": False, "error": "invalid_voice", "message": str(exc)},
+            )
+        lang = str(query.get("lang") or "").lower()
+        text = PREVIEW_TEXT_EN if lang.startswith("en") else PREVIEW_TEXT_ZH
+        try:
+            mp3 = await tts.preview_mp3(
+                text, voice, rate=rate, volume=volume, pitch=pitch
+            )
+        except tts.TtsError as exc:
+            return JSONResponse(
+                status_code=exc.status, content={"ok": False, "error": exc.code}
+            )
+        return Response(content=mp3, media_type="audio/mpeg", headers=SECURITY_HEADERS)
+
+    def _capacity(request: Request) -> dict:
+        state = request.app.state
+        active = sum(1 for session in getattr(state, "sessions", ()) if not session.finished)
+        return {
+            "active_sessions": active,
+            "ws_connections": getattr(state, "ws_connections", 0),
+            "tts_active": getattr(state, "tts_active", 0),
+        }
+
+    @app.get("/admin/settings")
+    async def admin_settings(request: Request):
+        settings = get_settings()
+        if not _authorized(request, settings):
+            return JSONResponse(status_code=403, content={"ok": False, "error": "forbidden"})
+        return JSONResponse(
+            content={
+                "ok": True,
+                **runtime.describe(settings, **_capacity(request)),
+                "cache": tts.cache_stats(settings),
+            },
+            headers=SECURITY_HEADERS,
+        )
+
+    @app.post("/admin/settings")
+    async def admin_settings_save(request: Request):
+        settings = get_settings()
+        if not _authorized(request, settings):
+            return JSONResponse(status_code=403, content={"ok": False, "error": "forbidden"})
+        try:
+            payload = await request.json()
+        except Exception:  # noqa: BLE001 - malformed admin body
+            return JSONResponse(status_code=400, content={"ok": False, "error": "invalid_json"})
+        if not isinstance(payload, dict):
+            return JSONResponse(status_code=400, content={"ok": False, "error": "invalid_json"})
+        try:
+            if payload.get("cacheClear"):
+                # Decoded TTS audio is a cache, never state: dropping it only
+                # costs a re-synthesis on the next page.
+                tts.cache_clear()
+                applied = {}
+                action = ""
+            elif isinstance(payload.get("tts"), dict):
+                # Voice and prosody: same all-or-nothing write as the limits,
+                # in the same runtime.json.
+                runtime.update_tts(settings, payload["tts"])
+                applied = {}
+                action = ""
+            elif payload.get("auto"):
+                applied = runtime.update(settings, runtime.recommend(settings))
+                action = "auto"
+            elif payload.get("reset"):
+                applied = runtime.reset(settings)
+                action = "reset"
+            else:
+                limits = payload.get("limits") or {}
+                if not isinstance(limits, dict):
+                    raise ValueError("limits must be an object")
+                applied = runtime.update(settings, runtime.from_labels(limits))
+                action = "manual"
+        except ValueError as exc:
+            return JSONResponse(
+                status_code=400,
+                content={"ok": False, "error": "invalid_limits", "message": str(exc)},
+            )
+        if action:
+            metrics.runtime_limit_changes_total.labels(action=action).inc()
+        # The upstream pool is sized from the session limit: rebuild it so a
+        # raised limit is not capped by the old, smaller pool.
+        await pool.reset()
+        log.info(
+            "runtime limits updated",
+            extra={"action": action, "limits": {name: value for name, value in applied.items()}},
+        )
+        return JSONResponse(
+            content={
+                "ok": True,
+                "action": action,
+                "applied": applied,
+                **runtime.describe(settings, **_capacity(request)),
+                "cache": tts.cache_stats(settings),
+            },
+            headers=SECURITY_HEADERS,
+        )
 
     def _devices_store(request: Request):
         store = getattr(request.app.state, "devices", None)

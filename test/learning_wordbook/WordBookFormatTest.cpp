@@ -93,3 +93,31 @@ TEST(WordBookFormat, RejectsOverlongAndEmptyWords) {
   EXPECT_TRUE(validWord("abandon"));
   EXPECT_TRUE(validWord("mother-in-law's"));
 }
+
+TEST(WordBookFormat, AcceptsUtf8HanziAndRejectsMalformedTokens) {
+  // A single character, and a multi-character entry from a future picker.
+  EXPECT_TRUE(validWord("\xE5\xAD\x97"));              // 字
+  EXPECT_TRUE(validWord("\xE7\x94\x9F\xE8\xAF\x8D"));  // 生词
+
+  EXPECT_FALSE(validWord("\xE5"));       // truncated sequence
+  EXPECT_FALSE(validWord("\xE5\xAD"));   // truncated sequence
+  EXPECT_FALSE(validWord("\x80"));       // continuation byte
+  EXPECT_FALSE(validWord("\xC0\xAF"));   // overlong
+  EXPECT_FALSE(validWord("two words"));  // space
+  EXPECT_FALSE(validWord("word\n"));     // control byte
+  EXPECT_FALSE(validWord("\xFF"));       // invalid lead byte
+}
+
+TEST(WordBookFormat, RoundTripsHanzi) {
+  Entry in;
+  in.addedAt = 1750000000;
+  snprintf(in.word, sizeof(in.word), "%s", "\xE5\xAD\x97");  // 字
+
+  char line[128];
+  const size_t len = buildLine(line, sizeof(line), in);
+  ASSERT_GT(len, 0u);
+
+  Entry out;
+  ASSERT_TRUE(parseLine(line, len, out));
+  EXPECT_STREQ(in.word, out.word);
+}

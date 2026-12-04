@@ -83,7 +83,7 @@ void OpdsBookBrowserActivity::loop() {
 
   if (state == BrowserState::CHECK_WIFI || state == BrowserState::LOADING) {
     if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
-      state == BrowserState::CHECK_WIFI ? onGoHome() : navigateBack();
+      state == BrowserState::CHECK_WIFI ? finish() : navigateBack();
     }
     return;
   }
@@ -247,7 +247,9 @@ void OpdsBookBrowserActivity::navigateToEntry(const OpdsEntry& entry) {
 
 void OpdsBookBrowserActivity::navigateBack() {
   if (navigationHistory.empty()) {
-    onGoHome();
+    // Pushed from the file browser: pop back to it. onExit() may still reboot
+    // to the home screen after a networked session (Wi-Fi heap cleanup).
+    finish();
   } else {
     currentPath = navigationHistory.back();
     navigationHistory.pop_back();

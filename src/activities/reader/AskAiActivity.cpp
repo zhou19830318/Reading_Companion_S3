@@ -1525,22 +1525,25 @@ void AskAiActivity::loop() {
   }
 
   if (state_ == State::Citations) {
-    if (mappedInput.wasPressed(MappedInputManager::Button::Up) || mappedInput.wasPressed(prevKey)) {
-      if (citationCursor_ > 0) {
-        citationCursor_--;
+    const int citationCount = queryResponse_ != nullptr ? queryResponse_->citationCount : 0;
+    const auto citePrev = [this, citationCount] {
+      if (!uncited_ && citationCount > 0) {
+        citationCursor_ = (citationCursor_ + citationCount - 1) % citationCount;
         citationError_ = nullptr;
         requestUpdate();
       }
-      return;
-    }
-    if (mappedInput.wasPressed(MappedInputManager::Button::Down) || mappedInput.wasPressed(nextKey)) {
-      if (!uncited_ && queryResponse_ != nullptr && citationCursor_ + 1 < queryResponse_->citationCount) {
-        citationCursor_++;
+    };
+    const auto citeNext = [this, citationCount] {
+      if (!uncited_ && citationCount > 0) {
+        citationCursor_ = (citationCursor_ + 1) % citationCount;
         citationError_ = nullptr;
         requestUpdate();
       }
-      return;
-    }
+    };
+    buttonNavigator.onPressAndContinuous({MappedInputManager::Button::Up}, citePrev);
+    buttonNavigator.onPressAndContinuous({prevKey}, citePrev);
+    buttonNavigator.onPressAndContinuous({MappedInputManager::Button::Down}, citeNext);
+    buttonNavigator.onPressAndContinuous({nextKey}, citeNext);
     if (mappedInput.wasPressed(MappedInputManager::Button::Confirm) ||
         mappedInput.wasPressed(MappedInputManager::Button::Power)) {
       jumpToCitation(citationCursor_);
@@ -1561,16 +1564,22 @@ void AskAiActivity::loop() {
 
   // ── Selecting ───────────────────────────────────────────────────
   if (state_ == State::Selecting) {
-    if (mappedInput.wasPressed(MappedInputManager::Button::Up) || mappedInput.wasPressed(prevKey)) {
-      if (selectCursor_ > 0) selectCursor_--;
-      requestUpdate();
-      return;
-    }
-    if (mappedInput.wasPressed(MappedInputManager::Button::Down) || mappedInput.wasPressed(nextKey)) {
-      if (selectCursor_ + 1 < lineCount_) selectCursor_++;
-      requestUpdate();
-      return;
-    }
+    const auto cursorPrev = [this] {
+      if (selectCursor_ > 0) {
+        selectCursor_--;
+        requestUpdate();
+      }
+    };
+    const auto cursorNext = [this] {
+      if (selectCursor_ + 1 < lineCount_) {
+        selectCursor_++;
+        requestUpdate();
+      }
+    };
+    buttonNavigator.onPressAndContinuous({MappedInputManager::Button::Up}, cursorPrev);
+    buttonNavigator.onPressAndContinuous({prevKey}, cursorPrev);
+    buttonNavigator.onPressAndContinuous({MappedInputManager::Button::Down}, cursorNext);
+    buttonNavigator.onPressAndContinuous({nextKey}, cursorNext);
     if (mappedInput.wasPressed(MappedInputManager::Button::Confirm) ||
         mappedInput.wasPressed(MappedInputManager::Button::Power)) {
       if (selectAnchor_ < 0) {
@@ -1587,20 +1596,18 @@ void AskAiActivity::loop() {
   }
 
   // ── Picking ─────────────────────────────────────────────────────
-  if (mappedInput.wasPressed(MappedInputManager::Button::Up) || mappedInput.wasPressed(prevKey)) {
-    if (selectedIndex_ > 0) {
-      selectedIndex_--;
-      requestUpdate();
-    }
-    return;
-  }
-  if (mappedInput.wasPressed(MappedInputManager::Button::Down) || mappedInput.wasPressed(nextKey)) {
-    if (selectedIndex_ + 1 < ROW_COUNT) {
-      selectedIndex_++;
-      requestUpdate();
-    }
-    return;
-  }
+  const auto pickPrev = [this] {
+    selectedIndex_ = (selectedIndex_ + ROW_COUNT - 1) % ROW_COUNT;
+    requestUpdate();
+  };
+  const auto pickNext = [this] {
+    selectedIndex_ = (selectedIndex_ + 1) % ROW_COUNT;
+    requestUpdate();
+  };
+  buttonNavigator.onPressAndContinuous({MappedInputManager::Button::Up}, pickPrev);
+  buttonNavigator.onPressAndContinuous({prevKey}, pickPrev);
+  buttonNavigator.onPressAndContinuous({MappedInputManager::Button::Down}, pickNext);
+  buttonNavigator.onPressAndContinuous({nextKey}, pickNext);
   if (mappedInput.wasPressed(MappedInputManager::Button::Confirm) ||
       mappedInput.wasPressed(MappedInputManager::Button::Power)) {
     const Scope scope = kRowScope[selectedIndex_];

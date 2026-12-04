@@ -71,6 +71,11 @@ constexpr float bookmarkProgressEpsilon = 0.0001f;
 // and only when the render task is quiet (see the loop() flush).
 constexpr unsigned long BOOKMARK_SAVE_IDLE_MS = 2000UL;
 
+// Dictionary picker: one press moves one glyph/line; holding a direction starts
+// repeating after a short delay so crossing a page does not take dozens of taps.
+constexpr unsigned long DICT_REPEAT_DELAY_MS = 450UL;
+constexpr unsigned long DICT_REPEAT_INTERVAL_MS = 120UL;
+
 int64_t readingSessionNowSec() { return ChatLog::nowEpochMs() / 1000; }
 
 uint32_t firstCodepointOf(const std::string& text) {
@@ -950,6 +955,7 @@ void EpubReaderActivity::enterDictPick() {
   dictCellTableValid_ = false;
   automaticPageTurnActive = false;
   dictEnterMs_ = millis();
+  dictRepeatMs_ = 0;
   // The Confirm release that committed the quick-action menu is about to reach
   // this loop; the handler below swallows it within a short window instead of
   // looking up the first character.
@@ -1186,6 +1192,10 @@ void EpubReaderActivity::moveDictCursor(const int dChar, const int dLine) {
   if (moved) {
     dictShowHelp_ = false;
     ignoreNextConfirmRelease = false;  // any orphaned menu edge is long gone
+    // This reader activity suppresses the generic press click for the page-turn
+    // keys (the page-turn path owns those sounds), so the picker must voice its
+    // own steps. Repeats get the same short tick as the initial press.
+    UiSound::key();
     requestUpdate();
   }
 }
@@ -1322,27 +1332,47 @@ void EpubReaderActivity::loop() {
   // detectPageTurn can fire on releases (long-press behavior) or tilt, and
   // the Confirm/turn/Back releases below would otherwise leak through.
   if (dictPickActive_) {
-    if (mappedInput.wasPressed(MappedInputManager::Button::Up)) {
-      moveDictCursor(0, -1);
-    } else if (mappedInput.wasPressed(MappedInputManager::Button::Down)) {
-      moveDictCursor(0, 1);
-    } else if (mappedInput.wasPressed(MappedInputManager::Button::Left)) {
-      moveDictCursor(-1, 0);
-    } else if (mappedInput.wasPressed(MappedInputManager::Button::Right)) {
-      moveDictCursor(1, 0);
-    } else if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
-      if (ignoreNextConfirmRelease && millis() - dictEnterMs_ < 1000) {
-        ignoreNextConfirmRelease = false;  // the quick-action menu's own release
-      } else {
-        ignoreNextConfirmRelease = false;
-        launchDictionaryLookup();
+    const unsigned long now = millis();
+    const bool directionHeld = mappedInput.isPressed(MappedInputManager::Button::Up) ||
+                               mappedInput.isPressed(MappedInputManager::Button::Down) ||
+                               mappedInput.isPressed(MappedInputManager::Button::Left) ||
+                               mappedInput.isPressed(MappedInputManager::Button::Right);
+
+    // Confirm/Back only own their release edges while no direction is held, so
+    // a held key can keep repeating without an unrelated release sneaking in.
+    if (!directionHeld) {
+      if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
+        if (ignoreNextConfirmRelease && now - dictEnterMs_ < 1000) {
+          ignoreNextConfirmRelease = false;  // the quick-action menu's own release
+        } else {
+          ignoreNextConfirmRelease = false;
+          launchDictionaryLookup();
+        }
+        return;
       }
-    } else if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
-      // Short Back leaves the picker; the page is already on the panel, the
-      // repaint just drops the cursor box and restores the status bar title.
-      exitDictPick();
-      requestUpdate();
+      if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
+        // Short Back leaves the picker; the page is already on the panel, the
+        // repaint just drops the cursor box and restores the status bar title.
+        exitDictPick();
+        requestUpdate();
+        return;
+      }
     }
+
+    const bool repeatDue = mappedInput.getHeldTime() > DICT_REPEAT_DELAY_MS &&
+                           (dictRepeatMs_ == 0 || now - dictRepeatMs_ > DICT_REPEAT_INTERVAL_MS);
+    bool stepped = false;
+    const auto step = [&](const MappedInputManager::Button button, const int dChar, const int dLine) {
+      if (mappedInput.wasPressed(button) || (mappedInput.isPressed(button) && repeatDue)) {
+        moveDictCursor(dChar, dLine);
+        stepped = true;
+      }
+    };
+    step(MappedInputManager::Button::Up, 0, -1);
+    step(MappedInputManager::Button::Down, 0, 1);
+    step(MappedInputManager::Button::Left, -1, 0);
+    step(MappedInputManager::Button::Right, 1, 0);
+    if (stepped) dictRepeatMs_ = now;
     return;
   }
 

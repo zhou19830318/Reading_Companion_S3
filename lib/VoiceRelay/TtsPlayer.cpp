@@ -121,6 +121,12 @@ TtsPlayer::Result TtsPlayer::speak(const char* text, const char* lang) {
     LOG_ERR("TTS", "audio unavailable");
     return Result::Unavailable;
   }
+  // Media playback leaves the channel at the track's rate (up to 48 kHz).
+  // TTS meta is always 16 kHz PCM, so pin the clock back before streaming.
+  if (!AUDIO.setSampleRate(HalAudio::DEFAULT_SAMPLE_RATE)) {
+    LOG_ERR("TTS", "cannot reset sample rate");
+    return Result::Unavailable;
+  }
 
   // 240 MHz for the whole stream: i2s_channel_enable() permanently blocks when
   // the CPU is in low-power mode (see the S3 integration notes, pitfall #1).

@@ -6,6 +6,7 @@
 #include <HalStorage.h>
 #include <I18n.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -23,6 +24,8 @@
 #include "components/icons/image24.h"
 #include "components/icons/library.h"
 #include "components/icons/markets.h"
+#include "components/icons/media.h"
+#include "components/icons/media24.h"
 #include "components/icons/mic24.h"
 #include "components/icons/pigeon.h"
 #include "components/icons/recent.h"
@@ -65,6 +68,8 @@ const uint8_t* iconForName(UIIcon icon, int size) {
         // 24 px lists (no subtitle) had no Mic bitmap, so the 对话 row
         // rendered label-only — the user-visible missing icon.
         return Mic24Icon;
+      case UIIcon::Media:
+        return Media24Icon;
       default:
         return nullptr;
     }
@@ -96,6 +101,8 @@ const uint8_t* iconForName(UIIcon icon, int size) {
         return MarketsIcon;
       case UIIcon::PigeonChat:
         return PigeonIcon;
+      case UIIcon::Media:
+        return MediaIcon;
       default:
         return nullptr;
     }
@@ -587,34 +594,35 @@ void LyraTheme::drawHomeIconGrid(GfxRenderer& renderer, Rect rect, int itemCount
   const int sidePad = LyraMetrics::values.contentSidePadding;
   const int innerW = rect.width - 2 * sidePad;
   const int colW = innerW / columns;
-  const int tileH = LyraMetrics::values.menuRowHeight + 28;  // icon + one label line + padding
-  const int rowGap = LyraMetrics::values.menuSpacing;
+  const int rows = (itemCount + columns - 1) / columns;
+  const int rowH = rect.height / rows;
   const int labelLine = renderer.getLineHeight(UI_10_FONT_ID);
+  // Icon box: fills most of the cell width but never grows past 72 px, so a
+  // wide landscape cell does not turn the icons into floating postage stamps.
+  const int box = std::clamp(colW - 24, 56, 72);
+  const int contentH = box + 6 + labelLine;
 
   for (int i = 0; i < itemCount; ++i) {
     const int row = i / columns;
     const int col = i % columns;
     const int tileX = rect.x + sidePad + col * colW;
-    const int tileY = rect.y + row * (tileH + rowGap);
     // Last column of each row absorbs the division remainder.
     const int tileW = (col == columns - 1) ? (rect.x + sidePad + innerW - tileX) : colW;
+    const int contentY = rect.y + row * rowH + (rowH - contentH) / 2;
+    const int boxX = tileX + (tileW - box) / 2;
 
-    if (i == selectedIndex) {
-      renderer.fillRoundedRect(tileX + 2, tileY + 2, tileW - 4, tileH - 4, cornerRadius, Color::LightGray);
-    }
+    // Box-only focus ring. Filling the whole tile made 12 selected cells read
+    // as a black block on e-ink and left more ghosting.
+    renderer.drawRoundedRect(boxX, contentY, box, box, i == selectedIndex ? 3 : 1, cornerRadius, true);
 
     const int iconSize = mainMenuIconSize;
-    // 8 px between icon and label: at 4 px the bookmark's tail touched the
-    // label on the selected tile (the only place the two inks meet).
-    const int contentH = iconSize + 8 + labelLine;
-    const int contentY = tileY + (tileH - contentH) / 2;
     const uint8_t* iconBitmap = iconForName(tileIcon(i), iconSize);
     if (iconBitmap != nullptr) {
-      renderer.drawIcon(iconBitmap, tileX + (tileW - iconSize) / 2, contentY, iconSize, iconSize);
+      renderer.drawIcon(iconBitmap, boxX + (box - iconSize) / 2, contentY + (box - iconSize) / 2, iconSize, iconSize);
     }
     const std::string labelStr = tileLabel(i);
     const std::string labelLine1 = renderer.truncatedText(UI_10_FONT_ID, labelStr.c_str(), tileW - 8);
     const int textW = renderer.getTextWidth(UI_10_FONT_ID, labelLine1.c_str());
-    renderer.drawText(UI_10_FONT_ID, tileX + (tileW - textW) / 2, contentY + iconSize + 8, labelLine1.c_str(), true);
+    renderer.drawText(UI_10_FONT_ID, tileX + (tileW - textW) / 2, contentY + box + 6, labelLine1.c_str(), true);
   }
 }

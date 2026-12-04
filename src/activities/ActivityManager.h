@@ -22,13 +22,13 @@ enum class HomeMenuItem {
   NONE,
   FILE_BROWSER,
   RECENTS,
-  OPDS_BROWSER,
   REVIEW,
   CALENDAR,
   STATS,
   PLAN,
   MARKETS,
   VOICE,
+  MULTIMEDIA,
   FILE_TRANSFER,
   PIGEON,
   SETTINGS_MENU
@@ -62,7 +62,7 @@ class ActivityManager {
 
   // Pending activity to be launched on next loop iteration
   std::unique_ptr<Activity> pendingActivity;
-  enum class PendingAction { None, Push, Pop, Replace };
+  enum class PendingAction { None, Push, Pop, Replace, ReplaceCurrent };
   PendingAction pendingAction = PendingAction::None;
 
   // Task to render and display the activity
@@ -96,12 +96,19 @@ class ActivityManager {
   // Will replace currentActivity and drop all activities on stack
   void replaceActivity(std::unique_ptr<Activity>&& newActivity);
 
+  // Replace only the top activity, keeping the stack beneath it. Used when a
+  // pushed picker hands off to its detail screen (e.g. OPDS server picker ->
+  // browser) so Back still returns to the screen that launched the picker.
+  void replaceCurrentActivity(std::unique_ptr<Activity>&& newActivity);
+
   // goTo... functions are convenient wrapper for replaceActivity()
   void goToFileTransfer();
   void goToSettings();
   void goToFileBrowser(std::string path = {});
   void goToRecentBooks();
-  void goToBrowser();
+  // OPDS is reached from the file browser root, so it is pushed on top of it
+  // (unlike goTo... wrappers, which replace the current activity).
+  void goToOpds();
   void goToReader(std::string path);
   void goToReview();
   void goToMarkets();
@@ -110,6 +117,9 @@ class ActivityManager {
   void goToPlans();
   void goToVoice();
   void goToAiAssistant();
+  // OnePage S3 only: every other target has no audio hardware, so the call is a
+  // no-op there and HomeActivity does not show the tile.
+  void goToMultimedia();
   void goToPigeon();
   void goToSleep(bool fromTimeout = false);
   void goToBoot();

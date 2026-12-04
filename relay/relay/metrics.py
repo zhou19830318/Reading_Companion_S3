@@ -1,7 +1,8 @@
 """Prometheus metrics (docs section 17.5.5).
 
 No label ever carries user text, audio, tokens or request ids: cardinality
-stays bounded and /metrics leaks nothing sensitive.
+stays bounded and /metrics leaks nothing sensitive. ``snapshot`` feeds the
+/admin telemetry section from the same objects.
 """
 
 from __future__ import annotations
@@ -97,6 +98,21 @@ tts_first_audio_ms = Histogram(
     "Time from tts.start to the first PCM frame",
     buckets=(200, 400, 700, 1000, 1500, 2000, 3000, 5000, 8000, 15000),
 )
+tts_cache_events_total = Counter(
+    "tts_cache_events_total",
+    "Decoded TTS segment cache lookups by result",
+    ["result"],
+)
+admin_auth_failures_total = Counter(
+    "admin_auth_failures_total",
+    "Admin page authentication failures by reason",
+    ["reason"],
+)
+runtime_limit_changes_total = Counter(
+    "runtime_limit_changes_total",
+    "Runtime capacity limit changes by action",
+    ["action"],
+)
 ws_rejected_total = Counter(
     "ws_rejected_total",
     "Connections or sessions rejected by capacity limits",
@@ -116,3 +132,45 @@ def observe_rss() -> None:
         relay_process_rss_bytes.set(pages * os.sysconf("SC_PAGE_SIZE"))
     except (OSError, ValueError, IndexError):
         pass
+
+
+# What /admin/metrics exposes. Listing the objects explicitly keeps the
+# python/process default collectors (and their label sets) out of the payload.
+_ADMIN_METRICS = (
+    voice_sessions_total,
+    voice_sessions_active,
+    audio_frames_received_total,
+    audio_frames_dropped_total,
+    asr_requests_total,
+    llm_requests_total,
+    reader_queries_total,
+    reader_query_ms,
+    summary_requests_total,
+    summary_latency_ms,
+    t2i_requests_total,
+    voice_latency_ms,
+    upstream_reconnects_total,
+    websocket_disconnects_total,
+    ws_connections_active,
+    weather_requests_total,
+    tts_requests_total,
+    tts_first_audio_ms,
+    tts_cache_events_total,
+    admin_auth_failures_total,
+    runtime_limit_changes_total,
+    ws_rejected_total,
+    relay_process_rss_bytes,
+)
+
+
+def snapshot() -> list[dict[str, object]]:
+    """(name, labels, value) of every relay metric, for the admin page."""
+    observe_rss()
+    rows: list[dict[str, object]] = []
+    for metric in _ADMIN_METRICS:
+        for family in metric.collect():
+            for sample in family.samples:
+                rows.append(
+                    {"name": sample.name, "labels": dict(sample.labels), "value": sample.value}
+                )
+    return rows

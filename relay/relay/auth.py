@@ -24,7 +24,9 @@ if TYPE_CHECKING:
     from .device_store import DeviceStore
 
 
-def _ct_eq(a: str, b: str) -> bool:
+def constant_time_eq(a: str, b: str) -> bool:
+    """Compare two secrets without an early exit that leaks their prefix."""
+
     return hmac.compare_digest(a.encode(), b.encode())
 
 
@@ -52,17 +54,17 @@ def check_device(
         if not device_id or device_id not in managed_ids:
             raise ProtocolError(ErrorCode.UNAUTHORIZED, "unknown device id")
         candidates = device_store.auth_tokens(device_id)
-        if not any(_ct_eq(token, candidate) for candidate in candidates):
+        if not any(constant_time_eq(token, candidate) for candidate in candidates):
             raise ProtocolError(ErrorCode.UNAUTHORIZED, "token mismatch")
     elif token_map:
         # A configured map is authoritative: an unknown id must not borrow the
         # shared token, and an empty id cannot be attributed to any device.
         if not device_id or device_id not in token_map:
             raise ProtocolError(ErrorCode.UNAUTHORIZED, "unknown device id")
-        if not _ct_eq(token, token_map[device_id]):
+        if not constant_time_eq(token, token_map[device_id]):
             raise ProtocolError(ErrorCode.UNAUTHORIZED, "token mismatch")
     elif settings.relay_device_token:
-        if not _ct_eq(token, settings.relay_device_token):
+        if not constant_time_eq(token, settings.relay_device_token):
             raise ProtocolError(ErrorCode.UNAUTHORIZED, "token mismatch")
     else:
         # No tokens configured at all: refuse rather than run open.
@@ -80,5 +82,9 @@ def check_admin(settings: Settings, authorization: str | None) -> None:
         scheme, _, value = authorization.partition(" ")
         if scheme.lower() == "bearer":
             token = value.strip()
-    if not settings.relay_admin_token or not token or not _ct_eq(token, settings.relay_admin_token):
+    if (
+        not settings.relay_admin_token
+        or not token
+        or not constant_time_eq(token, settings.relay_admin_token)
+    ):
         raise ProtocolError(ErrorCode.UNAUTHORIZED, "admin token required")

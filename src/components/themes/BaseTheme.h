@@ -34,6 +34,7 @@ struct ChoiceCard {
   const char* label;
   const char* hint;     // optional caption under the divider, nullptr for none
   const uint8_t* icon;  // optional 1-bit bitmap for GfxRenderer::drawIcon()
+  int iconSize = 64;    // square icon edge in px; 0 falls back to 64
 };
 
 struct ThemeMetrics {
@@ -130,7 +131,8 @@ enum UIIcon {
   Mic,
   Review,
   Market,
-  PigeonChat
+  PigeonChat,
+  Media
 };
 
 enum class KeyboardKeyType { Normal, Shift, Mode, Space, Del, Ok, Disabled };
@@ -224,6 +226,11 @@ class BaseTheme {
   virtual void drawButtonHints(GfxRenderer& renderer, const char* btn1, const char* btn2, const char* btn3,
                                const char* btn4) const;
   virtual void drawSideButtonHints(const GfxRenderer& renderer, const char* topBtn, const char* bottomBtn) const;
+  // Upright up/down chevrons in the same edge chips as drawSideButtonHints,
+  // for screens where the side keys step through a list. The text labels there
+  // are rotated with the vertical chip, but an arrow must stay vertical to read
+  // as "previous / next item".
+  virtual void drawSideButtonArrows(const GfxRenderer& renderer, bool showUp, bool showDown) const;
 
   // One button-hint box: where it starts on the axis the hints stack along, how
   // far it extends, and the label that fits inside it.
@@ -273,9 +280,9 @@ class BaseTheme {
     (void)hasRecentBook;
     return false;
   }
-  // Preferred column count for the home quick-entry grid. Callers treat it as
-  // a lower bound: they may still widen the grid when it would not fit.
-  virtual int preferredHomeColumns() const { return 3; }
+  // Preferred column count for the home quick-entry grid. The home screen is
+  // fixed at 4 x 3 tiles; themes may still override this.
+  virtual int preferredHomeColumns() const { return 4; }
   // Flat multi-column icon grid for the home menu: one tile per entry, icon
   // over a centred label, selected tile filled. Rows are derived from
   // itemCount and `columns`; the grid is top-aligned in `rect` with a fixed

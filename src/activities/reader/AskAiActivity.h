@@ -16,6 +16,7 @@
 
 #include "activities/Activity.h"
 #include "components/AnswerVoice.h"
+#include "util/ButtonNavigator.h"
 
 // AI-01 (阅读中快捷键 → 上下文提问): pick a reading question from a preset
 // list, speak or type one (VoiceActivity's question-input mode), or select a
@@ -66,6 +67,9 @@ class AskAiActivity final : public Activity {
   bool preventAutoSleep() override;
 
  private:
+  // Fast repeat for the question picker, citation picker and line-range cursor.
+  ButtonNavigator buttonNavigator{120, 450};
+
   enum class State : uint8_t {
     Picking,    // preset / voice question list
     Selecting,  // line-range picker for the Range presets

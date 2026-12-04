@@ -7,11 +7,10 @@ that moves between networks gets the right weather without any configuration.
 
 Location resolution, in order (see resolve_client_ip + WeatherStore.get):
 
-1. The caller's public address, as seen by the relay. Behind the shipped nginx
-   site this is already ``request.client.host`` — uvicorn runs with
-   ``--proxy-headers`` trusted for 127.0.0.1 and rewrites it from
-   X-Forwarded-For. The explicit XFF fallback here covers a deployment without
-   that proxy chain.
+1. The caller's public address, as seen by the relay. uvicorn runs without
+   ``--proxy-headers``, so behind the shipped nginx site ``request.client.host``
+   is nginx itself and X-Forwarded-For / X-Real-IP carry the caller. A direct
+   caller has no forwarding header and its socket peer is used.
 2. When the caller's address is private/loopback (relay and device on the same
    LAN) the relay's own egress address is used: on that topology "where the
    device is" and "where the relay is" are the same place.

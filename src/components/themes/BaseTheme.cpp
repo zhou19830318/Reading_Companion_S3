@@ -318,6 +318,44 @@ void BaseTheme::drawSideButtonHints(const GfxRenderer& renderer, const char* top
   }
 }
 
+void BaseTheme::drawSideButtonArrows(const GfxRenderer& renderer, const bool showUp, const bool showDown) const {
+  if (!showUp && !showDown) {
+    return;
+  }
+  const int screenWidth = renderer.getScreenWidth();
+  const int screenHeight = renderer.getScreenHeight();
+  constexpr int buttonWidth = BaseMetrics::values.sideButtonHintsWidth;
+  constexpr int buttonHeight = 80;
+  constexpr int buttonGap = 6;
+  constexpr int buttonMargin = 4;
+  constexpr int corner = 6;
+  constexpr int armHalf = 7;
+  constexpr int armRise = 5;
+
+  int y = (screenHeight - (showUp ? buttonHeight : 0) - (showDown ? buttonHeight : 0) -
+           ((showUp && showDown) ? buttonGap : 0)) /
+          2;
+  const int x = screenWidth - buttonMargin - buttonWidth;
+  const int centerX = x + buttonWidth / 2;
+
+  const auto drawChip = [&](const bool up) {
+    renderer.drawRoundedRect(x, y, buttonWidth, buttonHeight, 1, corner, true);
+    const int centerY = y + buttonHeight / 2;
+    const int tipY = up ? centerY - armRise : centerY + armRise;
+    const int baseY = up ? centerY + armRise : centerY - armRise;
+    renderer.drawLine(centerX - armHalf, baseY, centerX, tipY, 2, true);
+    renderer.drawLine(centerX, tipY, centerX + armHalf, baseY, 2, true);
+    y += buttonHeight + buttonGap;
+  };
+
+  if (showUp) {
+    drawChip(true);
+  }
+  if (showDown) {
+    drawChip(false);
+  }
+}
+
 int BaseTheme::getListPageItems(int contentHeight, bool hasSubtitle) const {
   int rowHeight = (hasSubtitle) ? BaseMetrics::values.listWithSubtitleRowHeight : BaseMetrics::values.listRowHeight;
   return contentHeight / rowHeight;
@@ -813,7 +851,7 @@ void BaseTheme::drawChoiceCards(GfxRenderer& renderer, Rect rect, int cardCount,
   }
 
   constexpr int cardRadius = 6;
-  constexpr int iconSize = 64;
+  constexpr int defaultIconSize = 64;
   constexpr int iconLabelGap = 8;
   // Label / rule / hint stack, centred as one block inside the card.
   constexpr int ruleGap = 10;
@@ -834,6 +872,7 @@ void BaseTheme::drawChoiceCards(GfxRenderer& renderer, Rect rect, int cardCount,
 
   for (int i = 0; i < cardCount; ++i) {
     const ChoiceCard& card = cards[i];
+    const int iconSize = card.iconSize > 0 ? card.iconSize : defaultIconSize;
     // Card text wraps onto further lines rather than being trimmed: a reader
     // needs the whole sentence, and the card has vertical room to spare.
     const int labelCapacity = std::max(1, (cardHeight - iconSize - iconLabelGap - innerPad * 2) / labelLineHeight);

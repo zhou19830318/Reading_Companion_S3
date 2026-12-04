@@ -13,7 +13,8 @@ ExecStart=/opt/reading-companion-relay/current/.venv/bin/uvicorn \
   relay.main:app \
   --host 127.0.0.1 \
   --port 8000 \
-  --workers 1
+  --workers 1 \
+  --no-proxy-headers
 Restart=on-failure
 RestartSec=3
 TimeoutStopSec=20

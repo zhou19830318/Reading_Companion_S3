@@ -50,6 +50,7 @@ from . import (
     pomodoro_store,
     protocol,
     reader_query,
+    runtime,
     summary,
     t2i,
     tts,
@@ -59,7 +60,7 @@ from .auth import check_admin, check_device
 from .config import Settings, get_settings
 from .logging_setup import setup_logging
 from .protocol import ErrorCode, ProtocolError, parse_device_event
-from .providers import contract_report, make_llm_provider
+from .providers import contract_report, make_llm_provider, pool
 from .providers.base import ProviderError
 from .session import VoiceSession
 
@@ -71,12 +72,19 @@ WS_CLOSE_PROTOCOL = 4400
 
 OUTBOUND_QUEUE_MAX = 512
 AUTH_GRACE_MESSAGES = 8  # event frames accepted before session.start
+# A proxy (nginx, Caddy, Cloudflare) buffers a response until it is complete
+# unless told otherwise, which would hold every llm.delta until the answer is
+# finished — the exact opposite of what /api/v1/chat streams for.
+SSE_HEADERS = {"Cache-Control": "no-store", "X-Accel-Buffering": "no"}
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings = get_settings()
     setup_logging(settings.relay_log_level)
+    # Capacity overrides saved by /admin sit on top of the environment; they
+    # are applied before the stores open so no request ever sees the defaults.
+    overrides = runtime.apply(settings)
     log.info(
         "voice relay starting",
         extra={
@@ -86,10 +94,15 @@ async def lifespan(app: FastAPI):
             "asr_provider": settings.asr_provider,
             "llm_provider": settings.llm_provider,
             "contracts": contract_report(settings),
+            "limits": runtime.describe_limits(settings),
+            "capacity": runtime.capacity(),
+            "runtimeOverrides": sorted(overrides),
+            "ttsCacheMb": settings.tts_cache_mb,
         },
     )
     app.state.sessions = set()
     app.state.ws_connections = 0
+    app.state.started_monotonic = time.monotonic()
     # Vocabulary learning: one SQLite connection for the process (schema is
     # created idempotently; the directory must exist before the unit's
     # sandboxed write happens, which LearningStore handles).
@@ -150,6 +163,9 @@ async def lifespan(app: FastAPI):
     pigeon.close()
     pomodoro.close()
     learning.close()
+    # The upstream HTTP pool is process-wide: closing it here releases the
+    # keep-alive sockets before the loop stops.
+    await pool.close()
 
 
 app = FastAPI(title="Reading Companion Voice Relay", version=__version__, lifespan=lifespan)
@@ -294,9 +310,9 @@ async def calendar_weather(request: Request, days: int | None = None):
         return error
     settings = get_settings()
     wanted = days if isinstance(days, int) and 1 <= days <= settings.weather_days else settings.weather_days
-    # uvicorn's proxy-headers handling already rewrote client.host from
-    # X-Forwarded-For behind the shipped nginx site; resolve_client_ip also
-    # covers a deployment without that chain.
+    # uvicorn runs without --proxy-headers, so client.host stays the nginx
+    # peer; X-Forwarded-For carries the caller behind the shipped nginx site
+    # and resolve_client_ip also covers a deployment without that chain.
     address = weather.resolve_client_ip(
         request.headers.get("x-forwarded-for"),
         request.client.host if request.client else None,
@@ -723,7 +739,9 @@ async def chat(request: Request, body: ChatRequest):
                 yield _sse({"type": "llm.delta", "requestId": request_id, "text": card})
                 yield _sse({"type": "session.done", "requestId": request_id})
 
-            return StreamingResponse(local_card_events(), media_type="text/event-stream")
+            return StreamingResponse(
+                local_card_events(), media_type="text/event-stream", headers=SSE_HEADERS
+            )
         log.warning("dict data unavailable; serving this card from the LLM")
 
     system = None
@@ -792,7 +810,7 @@ async def chat(request: Request, body: ChatRequest):
                 except Exception:
                     pass
 
-    return StreamingResponse(events(), media_type="text/event-stream")
+    return StreamingResponse(events(), media_type="text/event-stream", headers=SSE_HEADERS)
 
 
 # --------------------------------------------------------------------------

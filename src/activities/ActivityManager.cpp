@@ -21,6 +21,9 @@
 #include "home/RecentBooksActivity.h"
 #include "learning/ReviewActivity.h"
 #include "markets/MarketActivity.h"
+#if defined(ONEPAGE_S3)
+#include "multimedia/MultimediaActivity.h"
+#endif
 #include "network/CrossPointWebServerActivity.h"
 #include "pigeon/PigeonDeviceListActivity.h"
 #include "plan/ReadingPlanListActivity.h"
@@ -161,6 +164,9 @@ void ActivityManager::loop() {
           stackActivities.back()->onExit();
           stackActivities.pop_back();
         }
+      } else if (pendingAction == PendingAction::ReplaceCurrent) {
+        // Destroy only the top activity; the stack beneath it survives.
+        exitActivity(lock);
       } else if (pendingAction == PendingAction::Push) {
         // Move current activity to stack
         stackActivities.push_back(std::move(currentActivity));
@@ -228,6 +234,16 @@ void ActivityManager::replaceActivity(std::unique_ptr<Activity>&& newActivity) {
   }
 }
 
+void ActivityManager::replaceCurrentActivity(std::unique_ptr<Activity>&& newActivity) {
+  if (currentActivity) {
+    pendingActivity = std::move(newActivity);
+    pendingAction = PendingAction::ReplaceCurrent;
+  } else {
+    currentActivity = std::move(newActivity);
+    currentActivity->onEnter();
+  }
+}
+
 void ActivityManager::goToFileTransfer() {
   replaceActivity(std::make_unique<CrossPointWebServerActivity>(renderer, mappedInput));
 }
@@ -242,13 +258,13 @@ void ActivityManager::goToRecentBooks() {
   replaceActivity(std::make_unique<RecentBooksActivity>(renderer, mappedInput));
 }
 
-void ActivityManager::goToBrowser() {
+void ActivityManager::goToOpds() {
   const auto& servers = OPDS_STORE.getServers();
-  // Skip the server picker when there's only one server configured
+  // Skip the server picker when there's only one server configured.
   if (servers.size() == 1) {
-    replaceActivity(std::make_unique<OpdsBookBrowserActivity>(renderer, mappedInput, servers[0]));
+    pushActivity(std::make_unique<OpdsBookBrowserActivity>(renderer, mappedInput, servers[0]));
   } else {
-    replaceActivity(std::make_unique<OpdsServerListActivity>(renderer, mappedInput, true));
+    pushActivity(std::make_unique<OpdsServerListActivity>(renderer, mappedInput, true));
   }
 }
 
@@ -298,6 +314,19 @@ void ActivityManager::goToVoice() { replaceActivity(std::make_unique<VoiceActivi
 
 void ActivityManager::goToAiAssistant() { replaceActivity(std::make_unique<AiHubActivity>(renderer, mappedInput)); }
 
+void ActivityManager::goToMultimedia() {
+#if defined(ONEPAGE_S3)
+  auto activity = makeUniqueNoThrow<MultimediaActivity>(renderer, mappedInput);
+  if (!activity) {
+    LOG_ERR("MM", "OOM: activity");
+    return;
+  }
+  replaceActivity(std::move(activity));
+#else
+  LOG_INF("MM", "multimedia is OnePage S3 only");
+#endif
+}
+
 void ActivityManager::goToPigeon() {
   replaceActivity(std::make_unique<PigeonDeviceListActivity>(renderer, mappedInput));
 }
@@ -337,8 +366,8 @@ void ActivityManager::goHome(HomeMenuItem initialMenuItem, bool inheritCurrentTi
       initialMenuItem = HomeMenuItem::FILE_BROWSER;
     } else if (activityName == "RecentBooks") {
       initialMenuItem = HomeMenuItem::RECENTS;
-    } else if (activityName == "OpdsBookBrowser") {
-      initialMenuItem = HomeMenuItem::OPDS_BROWSER;
+    } else if (activityName == "OpdsBookBrowser" || activityName == "OpdsServerList") {
+      initialMenuItem = HomeMenuItem::FILE_BROWSER;
     } else if (activityName == "CrossPointWebServer") {
       initialMenuItem = HomeMenuItem::FILE_TRANSFER;
     } else if (activityName == "Review") {

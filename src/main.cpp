@@ -124,6 +124,11 @@ EpdFontFamily notosans18FontFamily(&notosans18RegularFont, &notosans18BoldFont, 
 EpdFont smallFont(&notosans_8_regular);
 EpdFontFamily smallFontFamily(&smallFont);
 
+// Phonetic fallback face (ASCII + IPA only). Word/review cards draw 【音标】
+// content with this font so the stock reader faces can stay cache-compatible.
+EpdFont ipa14RegularFont(&notosans_ipa_14_regular);
+EpdFontFamily ipa14FontFamily(&ipa14RegularFont);
+
 EpdFont ui10RegularFont(&ubuntu_10_regular);
 EpdFont ui10BoldFont(&ubuntu_10_bold);
 EpdFontFamily ui10FontFamily(&ui10RegularFont, &ui10BoldFont);
@@ -332,6 +337,7 @@ void setupDisplayAndFonts(bool seamless = false) {
   renderer.insertFont(UI_10_FONT_ID, ui10FontFamily);
   renderer.insertFont(UI_12_FONT_ID, ui12FontFamily);
   renderer.insertFont(SMALL_FONT_ID, smallFontFamily);
+  renderer.insertFont(NOTOSANS_IPA_14_FONT_ID, ipa14FontFamily);
 
   // Discover and load SD card fonts
   sdFontSystem.begin(renderer);

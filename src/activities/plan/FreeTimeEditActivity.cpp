@@ -77,12 +77,12 @@ void FreeTimeEditActivity::loop() {
 
   const int rows = rowCount();
   buttonNavigator.onNext([this, rows] {
-    selectedRow_ = (selectedRow_ + 1) % rows;
+    selectedRow_ = ButtonNavigator::nextIndex(selectedRow_, rows);
     errorId_ = StrId::STR_NONE_OPT;
     requestUpdate();
   });
   buttonNavigator.onPrevious([this, rows] {
-    selectedRow_ = (selectedRow_ + rows - 1) % rows;
+    selectedRow_ = ButtonNavigator::previousIndex(selectedRow_, rows);
     errorId_ = StrId::STR_NONE_OPT;
     requestUpdate();
   });

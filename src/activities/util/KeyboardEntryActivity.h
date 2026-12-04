@@ -69,7 +69,9 @@ class KeyboardEntryActivity : public Activity {
   const char* dictationMsg = nullptr;  // translated static; shown ~4 s after a failure
   uint32_t dictationMsgTime = 0;
 
-  ButtonNavigator buttonNavigator;
+  // Columns repeat quickly; rows use the same rhythm below. Holding Up first
+  // walks to the top row, then (with no row left) enters cursor-editing mode.
+  ButtonNavigator buttonNavigator{120, 400};
 
   int selectedRow = 0;
   int selectedCol = 0;
@@ -87,6 +89,8 @@ class KeyboardEntryActivity : public Activity {
   bool downLongHandled = false;
   bool rightHeld = false;
   bool rightLongHandled = false;
+  uint32_t upRepeatMs_ = 0;
+  uint32_t downRepeatMs_ = 0;
   size_t savedCursorPos = 0;
   size_t rightStartCursorPos = 0;
 
@@ -101,9 +105,11 @@ class KeyboardEntryActivity : public Activity {
 
   void onComplete(std::string text);
   void onCancel();
+  bool moveRow(int delta);
 
   static constexpr uint16_t LONG_PRESS_MS = 500;
   static constexpr uint16_t DEL_LONG_PRESS_MS = 1500;
+  static constexpr uint16_t ROW_REPEAT_MS = 120;
 
   static constexpr int COLS = 10;
   static constexpr int ABC_ROWS = 4;

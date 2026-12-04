@@ -11,6 +11,7 @@
 #include <memory>
 
 #include "activities/Activity.h"
+#include "util/ButtonNavigator.h"
 
 namespace VoiceRelay {
 class Client;
@@ -135,6 +136,9 @@ class VoiceActivity final : public Activity {
   const char* dictationError() const { return dictationError_; }
 
  private:
+  // Fast repeat for the history, note and quick-mark lists.
+  ButtonNavigator buttonNavigator{120, 450};
+
   enum class State : uint8_t {
     Idle,         // waiting for Confirm
     Listening,    // recording; zero repaints in this state

@@ -7,13 +7,18 @@
 
 #include "fontIds.h"
 #include "images/BootAnimationFrames.h"
+#include "util/BootChime.h"
 
 namespace {
 constexpr int kImageY = 170;
 constexpr int kImageWidth = 440;
-constexpr unsigned long kFrameDurations[] = {200, 200, 200, 1600};
-constexpr size_t kFrameCount = sizeof(kFrameDurations) / sizeof(kFrameDurations[0]);
-const uint8_t* kFrames[] = {BootFrameLeft, BootFrameCenter, BootFrameRight, BootFrameSettle};
+constexpr unsigned long kFinalFrameHoldMs = 1600;
+const uint8_t* kFrames[] = {
+    BootFrame00, BootFrame01, BootFrame02, BootFrame03, BootFrame04, BootFrame05, BootFrame06,
+    BootFrame07, BootFrame08, BootFrame09, BootFrame10, BootFrame11, BootFrame12, BootFrame13,
+    BootFrame14, BootFrame15, BootFrame16, BootFrame17, BootFrame18, BootFrame19,
+};
+constexpr size_t kFrameCount = sizeof(kFrames) / sizeof(kFrames[0]);
 }  // namespace
 
 void BootActivity::onEnter() {
@@ -22,7 +27,15 @@ void BootActivity::onEnter() {
   frameIndex = 0;
   animationComplete = false;
   requestUpdateAndWait();
-  nextFrameMs = millis() + kFrameDurations[frameIndex];
+  // After the first frame is on the panel: the sound's task must not compete
+  // with the initial full refresh.
+  BootChime::startIfEnabled();
+  nextFrameMs = millis();
+}
+
+void BootActivity::onExit() {
+  Activity::onExit();
+  BootChime::stop();
 }
 
 void BootActivity::loop() {
@@ -37,7 +50,7 @@ void BootActivity::loop() {
 
   frameIndex++;
   requestUpdateAndWait();
-  nextFrameMs = millis() + kFrameDurations[frameIndex];
+  nextFrameMs = millis() + (frameIndex + 1 == kFrameCount ? kFinalFrameHoldMs : 0);
 }
 
 void BootActivity::render(RenderLock&&) {
@@ -46,10 +59,10 @@ void BootActivity::render(RenderLock&&) {
 
   renderer.clearScreen();
   renderer.drawImage(kFrames[frameIndex], (pageWidth - kImageWidth) / 2, kImageY, kBootFrameWidth, kBootFrameHeight);
-  renderer.drawCenteredText(UI_10_FONT_ID, pageHeight / 2 + 65, tr(STR_CROSSPOINT), true, EpdFontFamily::BOLD);
 
   std::string booting = tr(STR_BOOTING);
-  booting.append(frameIndex + 1, '.');
+  const size_t dotCount = (frameIndex * 4 + kFrameCount - 1) / kFrameCount;
+  booting.append(dotCount, '.');
   renderer.drawCenteredText(SMALL_FONT_ID, pageHeight / 2 + 125, booting.c_str());
   renderer.drawCenteredText(SMALL_FONT_ID, pageHeight - 30, CROSSPOINT_VERSION);
 
