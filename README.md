@@ -19,6 +19,27 @@ CrossPoint 是开源电子书阅读器固件——社区共建、完全可折腾
 
 **运行于：** 自研 **OnePage** 阅读器（ESP32-S3R8，16 MB flash + 8 MB PSRAM；C61 版仍可用 `[env:onepage]` 构建）。OnePage 开源硬件项目的一部分——固件 · 板卡（PCB）· 3D 外壳 · 网站；硬件与 3D 文件与固件一同包含在该项目中。
 
+## 特色功能一览
+
+> 以下均为 OnePage S3 实机截图（固件 1.15.0），点击图片可查看原图。
+
+| AI 书童 | 语音书签 | 查字典 |
+| :---: | :---: | :---: |
+| <a href="docs/images/features/ai-tutor.png"><img src="docs/images/features/ai-tutor.png" width="220" alt="AI 书童"></a> | <a href="docs/images/features/voice-bookmark.png"><img src="docs/images/features/voice-bookmark.png" width="220" alt="语音书签"></a> | <a href="docs/images/features/dictionary.png"><img src="docs/images/features/dictionary.png" width="220" alt="查字典"></a> |
+| 选中书页文字提问，或从“这页在说什么”“帮我记住这页”等预设问题开始；回答可就地朗读。 | 按住说话，把一段语音或文字书签存到当前页；书签跟着书走，可回听、可跳回原页。 | 在书页上框选汉字，查询拼音、部首笔画、释义与组词；查过的字自动进入生字词。 |
+
+| 复习生字词 | 黄历 | 市场行情 |
+| :---: | :---: | :---: |
+| <a href="docs/images/features/review-words.png"><img src="docs/images/features/review-words.png" width="220" alt="复习生字词"></a> | <a href="docs/images/features/calendar.png"><img src="docs/images/features/calendar.png" width="220" alt="黄历"></a> | <a href="docs/images/features/markets.png"><img src="docs/images/features/markets.png" width="220" alt="市场行情"></a> |
+| 中文生字 / 英文生词分栏，按到期队列逐张复习；先回想，再看释义，最后自评。 | 月历、农历、节气与每日宜忌一屏看完；支持前后翻月、回到今天。 | 指数与个股卡片显示点位、涨跌幅和分时走势；数据由自建 relay 提供。 |
+
+| MP3 播放 | 网络电台 | 飞鸽传书 |
+| :---: | :---: | :---: |
+| <a href="docs/images/features/mp3-player.png"><img src="docs/images/features/mp3-player.png" width="220" alt="MP3 播放"></a> | <a href="docs/images/features/internet-radio.png"><img src="docs/images/features/internet-radio.png" width="220" alt="网络电台"></a> | <a href="docs/images/features/pigeon.png"><img src="docs/images/features/pigeon.png" width="220" alt="飞鸽传书"></a> |
+| 播放 SD 卡 `/music` 目录里的 MP3；支持播放 / 暂停、上一首 / 下一首与音量调整。 | 按点击量浏览 Radio Browser 的 MP3 电台，可切“华语 / 国际”，选中即播。 | 两台 OnePage 通过同一个 relay 互发文字或语音消息；对方离线时存储转发，上线后送达。 |
+
+> AI 书童、语音书签、查字典、市场行情与飞鸽传书由自建 [VoiceRelay](./relay/README.md) 提供；网络电台需要 Wi-Fi，MP3 从 SD 卡本地播放。
+
 ## 相对上游 CrossPoint 的新增 / 改动
 
 - **OnePage 板卡支持** —— ESP32-S3R8 的 `onepage_s3` 环境（默认开发/发布目标）与 ESP32-C61 的 `onepage` 环境、板卡定义、内嵌板卡 SDK（`open-onepage-sdk`，非子模块），以及核心与 HAL 各处的 `ONEPAGE_S3` / `ONEPAGE_C61` 保护。
