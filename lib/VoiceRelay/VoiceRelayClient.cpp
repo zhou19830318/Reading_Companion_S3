@@ -379,7 +379,15 @@ void Client::releaseSocket() {
 }
 
 void Client::frameSink(const uint8_t* frame, size_t len, void* ctx) {
-  static_cast<Client*>(ctx)->ws_->sendBIN(frame, len);
+  auto* client = static_cast<Client*>(ctx);
+  if (client->ws_ != nullptr && client->ws_->sendBIN(frame, len)) return;
+  // A dropped PCM frame is silence at the relay, not a visible error; surface
+  // the first few so a dead socket during capture is diagnosable.
+  static uint32_t failures = 0;
+  if (failures < 3) {
+    LOG_ERR("VRC", "sendBIN failed (len=%u state=%d)", static_cast<unsigned>(len), static_cast<int>(client->state_));
+  }
+  ++failures;
 }
 
 }  // namespace VoiceRelay

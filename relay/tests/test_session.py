@@ -106,6 +106,58 @@ async def test_ascii_sentence_finals_join_with_a_space():
 
 
 @pytest.mark.asyncio
+async def test_meeting_finals_are_incremental_and_end_with_minutes():
+    h = Harness()
+    s = await h.new_session(mode="meeting")
+    await s.handle_audio_start(AudioStart(requestId="req-1", sessionId=s.session_id))
+    await s.handle_binary(frame(40))
+    await s._on_asr_result(AsrResult(text="今天讨论项目进度与下周计划", is_final=True))
+    await s._on_asr_result(AsrResult(text="并确认每个人负责的任务", is_final=True))
+    # The device event buffer is 512 bytes: meeting finals carry one sentence,
+    # not the ever-growing transcript.
+    finals = [f["text"] for f in h.frames if f["type"] == "asr.final"]
+    assert finals == ["今天讨论项目进度与下周计划", "并确认每个人负责的任务"]
+    assert s._transcript == "今天讨论项目进度与下周计划并确认每个人负责的任务"
+
+    await s.handle_audio_end(AudioEnd(requestId="req-1", sessionId=s.session_id))
+    assert s._llm_task is not None
+    await s._llm_task
+    types = h.types()
+    assert "llm.start" in types
+    assert "llm.delta" in types
+    assert types[-1] == "session.done"
+    assert s.state == SessionState.DONE
+
+
+@pytest.mark.asyncio
+async def test_meeting_short_transcript_skips_the_model():
+    h = Harness()
+    s = await h.new_session(mode="meeting")
+    await s.handle_audio_start(AudioStart(requestId="req-1", sessionId=s.session_id))
+    await s.handle_binary(frame(40))
+    await s._on_asr_result(AsrResult(text="嗯", is_final=True))
+    await s.handle_audio_end(AudioEnd(requestId="req-1", sessionId=s.session_id))
+    types = h.types()
+    assert "llm.final" in types
+    assert "llm.delta" not in types
+    assert types[-1] == "session.done"
+    assert s.state == SessionState.DONE
+    assert s._llm_task is None
+
+
+@pytest.mark.asyncio
+async def test_meeting_uses_its_own_audio_limit():
+    h = Harness(MAX_AUDIO_SECONDS="30", MEETING_MAX_AUDIO_SECONDS="1")
+    s = await h.new_session(mode="meeting")
+    await s.handle_audio_start(AudioStart(requestId="req-1", sessionId=s.session_id))
+    for _ in range(30):  # 1.2 s, past MEETING_MAX_AUDIO_SECONDS
+        await s.handle_binary(frame(40))
+    assert s.state == SessionState.FAILED
+    assert h.frames[-1]["type"] == "error"
+    assert h.frames[-1]["code"] == "AUDIO_TIMEOUT"
+
+
+@pytest.mark.asyncio
 async def test_dictation_finishes_at_transcript_without_llm():
     h = Harness()
     s = await h.new_session(mode="dictation")

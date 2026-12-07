@@ -77,7 +77,7 @@ void ReadingPlanListActivity::onEnter() {
 
 void ReadingPlanListActivity::loop() {
   if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
-    onGoHome(HomeMenuItem::PLAN);
+    finish();
     return;
   }
 

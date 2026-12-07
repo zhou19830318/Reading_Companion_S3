@@ -43,6 +43,25 @@ MAX_HISTORY_TURNS = 4
 # capture can produce several asr.final events. They are joined into one
 # transcript (bounding memory on a stuck upstream).
 MAX_TRANSCRIPT_CHARS = 2000
+# Meetings are hours, not voice turns: keep the whole transcript so the final
+# minutes and the device's per-minute view cover the discussion, not its tail.
+# Qwen Flash takes ~30k Chinese characters comfortably.
+MAX_MEETING_TRANSCRIPT_CHARS = 30000
+# Below this, there is nothing to summarize; asking the model anyway makes it
+# invent a whole meeting out of background noise.
+MIN_MEETING_SUMMARY_CHARS = 20
+SHORT_MEETING_NOTICE = "录音内容过短，未生成会议纪要。"
+
+MEETING_SYSTEM_PROMPT = (
+    "你是一名专业的中文会议记录员。用户会给你一场会议的逐字稿，请据此输出会议纪要。"
+    "格式要求：\n"
+    "1. 先用 2-4 句话概括会议主题、主要结论；\n"
+    "2. 用「要点」分条列出讨论的关键内容和不同意见；\n"
+    "3. 用「待办」列出明确的任务、负责人和时间；逐字稿没有提到负责人或时间时写「待确认」，"
+    "绝对不能虚构姓名、日期、数字或任务；\n"
+    "4. 不要编造逐字稿中不存在的信息，宁可不写也不要补充；\n"
+    "5. 使用简体中文，控制在 800 字以内，不要复述逐字稿。"
+)
 
 
 def _join_transcript(prev: str, text: str) -> str:
@@ -243,8 +262,9 @@ class VoiceSession:
         if self.state == SessionState.RECEIVING_AUDIO and self._asr_ready.is_set():
             self._transition(SessionState.ASR_RUNNING)
 
-        if self.audio_duration_ms > self.settings.max_audio_seconds * 1000:
-            await self._fail(ErrorCode.AUDIO_TIMEOUT, "audio exceeds MAX_AUDIO_SECONDS")
+        audio_limit = self.settings.meeting_max_audio_seconds if self.mode == "meeting" else self.settings.max_audio_seconds
+        if self.audio_duration_ms > audio_limit * 1000:
+            await self._fail(ErrorCode.AUDIO_TIMEOUT, "audio exceeds the session audio limit")
             return
 
         if self._asr is not None and self._asr_ready.is_set():
@@ -305,7 +325,15 @@ class VoiceSession:
             # Dictation: the transcript is the whole product, no LLM turn.
             await self._finish("success")
             return
-        self._start_llm()
+        if self.mode == "meeting" and len((self._transcript or "").strip()) < MIN_MEETING_SUMMARY_CHARS:
+            # Do not hand a 1-character noise transcript to the model: it will
+            # invent a plausible meeting. The device shows the notice instead.
+            self._send(protocol.llm_start(self.request_id, self.session_id))
+            self.seq += 1
+            self._send(protocol.llm_final(self.request_id, self.session_id, SHORT_MEETING_NOTICE))
+            await self._finish("success")
+            return
+        self._start_llm(meeting=self.mode == "meeting")
 
     async def handle_cancel(self, msg: SessionCancel) -> None:
         log.info("session cancelled by device", extra={"requestId": self.request_id, "reason": msg.reason})
@@ -350,33 +378,42 @@ class VoiceSession:
             self.marks.mark("t5")
             if result.text:
                 combined = _join_transcript(self._transcript or "", result.text)
-                if len(combined) > MAX_TRANSCRIPT_CHARS:
-                    combined = combined[:MAX_TRANSCRIPT_CHARS]
+                cap = MAX_MEETING_TRANSCRIPT_CHARS if self.mode == "meeting" else MAX_TRANSCRIPT_CHARS
+                if len(combined) > cap:
+                    combined = combined[:cap]
                     log.warning(
                         "transcript capped",
-                        extra={"requestId": self.request_id, "cap": MAX_TRANSCRIPT_CHARS},
+                        extra={"requestId": self.request_id, "cap": cap},
                     )
                 self._transcript = combined
             if self._transcript is not None:
-                # Send the accumulated transcript: the device displays this
-                # text verbatim and the LLM turn below uses the same string.
+                # Relay turns send the accumulated transcript (the device shows
+                # it verbatim). A meeting runs for an hour and the device event
+                # buffer is 512 bytes, so meeting mode sends only the new
+                # sentence; the device appends it to its own transcript.
+                text_out = result.text if self.mode == "meeting" else self._transcript
                 self._send(
-                    protocol.asr_final(self.request_id, self.session_id, self._transcript, self.seq)
+                    protocol.asr_final(self.request_id, self.session_id, text_out, self.seq)
                 )
                 log.info(
                     "asr final",
-                    extra={"requestId": self.request_id, "seq": self.seq, "chars": len(self._transcript)},
+                    extra={
+                        "requestId": self.request_id,
+                        "seq": self.seq,
+                        "chars": len(text_out),
+                        "totalChars": len(self._transcript),
+                    },
                 )
         else:
             self.marks.mark("t4")
             self._send(protocol.asr_partial(self.request_id, self.session_id, result.text, self.seq))
 
-    def _start_llm(self) -> None:
+    def _start_llm(self, meeting: bool = False) -> None:
         if self.state in TERMINAL_STATES:
             return
-        self._llm_task = asyncio.create_task(self._run_llm())
+        self._llm_task = asyncio.create_task(self._run_llm(meeting=meeting))
 
-    async def _run_llm(self) -> None:
+    async def _run_llm(self, meeting: bool = False) -> None:
         if not self._transition(SessionState.LLM_RUNNING):
             return
         provider: LlmProvider = make_llm_provider(self.settings)
@@ -394,28 +431,50 @@ class VoiceSession:
         try:
             self.marks.mark("t6")
             self._send(protocol.llm_start(self.request_id, self.session_id))
-            stream_task = asyncio.create_task(
-                provider.stream(
-                    self._transcript or "",
-                    self._history,
-                    self.settings.max_llm_output_tokens,
-                    on_delta,
+            if meeting:
+                # Meetings summarize the whole transcript; no chat history and
+                # a dedicated prompt so the reply is minutes, not a chat answer.
+                prompt = f"会议逐字稿：\n{self._transcript or ''}"
+                stream_task = asyncio.create_task(
+                    provider.stream(
+                        prompt,
+                        [],
+                        self.settings.meeting_summary_max_output_tokens,
+                        on_delta,
+                        system=MEETING_SYSTEM_PROMPT,
+                    )
                 )
-            )
+            else:
+                stream_task = asyncio.create_task(
+                    provider.stream(
+                        self._transcript or "",
+                        self._history,
+                        self.settings.max_llm_output_tokens,
+                        on_delta,
+                    )
+                )
             first_wait = asyncio.create_task(first_token.wait())
+            # A 30k-character transcript needs longer than a voice turn before
+            # the first summary token; the total-timeout guard still applies.
+            first_timeout = (
+                self.settings.meeting_summary_timeout_seconds if meeting else self.settings.llm_first_token_timeout
+            )
             try:
                 done, _pending = await asyncio.wait(
                     {stream_task, first_wait},
-                    timeout=self.settings.llm_first_token_timeout,
+                    timeout=first_timeout,
                     return_when=asyncio.FIRST_COMPLETED,
                 )
                 if stream_task in done:
                     # Finished (possibly with an error) before any delta.
                     text, usage = stream_task.result()
                 elif first_wait in done:
-                    text, usage = await asyncio.wait_for(
-                        stream_task, timeout=self.settings.upstream_total_timeout
+                    total_timeout = (
+                        self.settings.meeting_summary_timeout_seconds
+                        if meeting
+                        else self.settings.upstream_total_timeout
                     )
+                    text, usage = await asyncio.wait_for(stream_task, timeout=total_timeout)
                 else:
                     raise ProviderError(ErrorCode.LLM_CONNECTION_ERROR, "first token timeout")
             finally:
@@ -459,10 +518,11 @@ class VoiceSession:
             usage_dict["outputTokens"] = usage.output_tokens
         self.seq += 1
         self._send(protocol.llm_final(self.request_id, self.session_id, text, usage_dict))
-        # Keep a short history for follow-ups on the same WS connection.
-        self._history.append({"role": "user", "content": self._transcript or ""})
-        self._history.append({"role": "assistant", "content": text})
-        del self._history[: max(0, len(self._history) - MAX_HISTORY_TURNS * 2)]
+        if not meeting:
+            # Keep a short history for follow-ups on the same WS connection.
+            self._history.append({"role": "user", "content": self._transcript or ""})
+            self._history.append({"role": "assistant", "content": text})
+            del self._history[: max(0, len(self._history) - MAX_HISTORY_TURNS * 2)]
         await self._finish("success")
 
     # ---------------------------------------------------------------- teardown

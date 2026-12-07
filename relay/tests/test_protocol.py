@@ -48,6 +48,20 @@ def test_parse_session_start_dictation_mode():
     assert event.mode == "dictation"
 
 
+def test_parse_session_start_meeting_mode():
+    raw = json.dumps(
+        {
+            "type": "session.start",
+            "requestId": "abc",
+            "audio": {"sampleRate": 16000, "channels": 1, "format": "pcm_s16le", "frameMs": 40},
+            "mode": "meeting",
+        }
+    )
+    event = parse_device_event(raw)
+    assert isinstance(event, SessionStart)
+    assert event.mode == "meeting"
+
+
 def test_parse_session_start_rejects_unknown_mode():
     raw = json.dumps(
         {

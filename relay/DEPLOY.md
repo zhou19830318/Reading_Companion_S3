@@ -272,6 +272,12 @@ sudo systemctl start reading-companion-relay
 
 重新 `make-package.sh` → 上传 → 重跑 `install.sh --source ...`。环境文件、token、密钥全部保留；旧 release 自动清理（留 5 个）。
 
+- 新版 env 键会在升级时自动回填（已有值不覆盖）：`MEETING_MAX_AUDIO_SECONDS`、
+  `LOCAL_ASR_CHUNK_SECONDS`、`LOCAL_ASR_TIMEOUT_SECONDS`。生产使用
+  `ASR_PROVIDER=local-sensevoice` 时，会议与会话都走本地分块转写，分块读取
+  超时与实时 `ASR_FINISH_TIMEOUT` 分开配置。
+- 升级后确认 `readlink -f /opt/reading-companion-relay/current` 指向新 release，
+  且 `curl -s localhost:8000/readyz | jq .` 仍为 `ready`。
 - 一键脚本：重跑同一条 `bootstrap.sh` 命令即可。
 - Windows：直接运行新版 `voice-relay-setup-<ver>.exe`（先停服再覆盖，env/token 保留）。
 

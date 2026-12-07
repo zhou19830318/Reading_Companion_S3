@@ -24,8 +24,8 @@ enum class HomeMenuItem {
   RECENTS,
   REVIEW,
   CALENDAR,
-  STATS,
-  PLAN,
+  MANAGEMENT,
+  WEREAD,
   MARKETS,
   VOICE,
   MULTIMEDIA,
@@ -113,8 +113,8 @@ class ActivityManager {
   void goToReview();
   void goToMarkets();
   void goToCalendar();
-  void goToStats();
-  void goToPlans();
+  void goToReadingManagement();
+  void goToWeRead();
   void goToVoice();
   void goToAiAssistant();
   // OnePage S3 only: every other target has no audio hardware, so the call is a
@@ -137,6 +137,12 @@ class ActivityManager {
   bool injectVoiceAudioBegin();
   size_t injectVoiceAudioChunk(const int16_t* pcm, size_t samples);
   bool injectVoiceAudioEnd();
+
+  // Debug: the CMD:VOICE_RX upload targets whichever screen is capturing
+  // voice right now (voice assistant or meeting assistant).
+  bool injectAudioBegin();
+  size_t injectAudioChunk(const int16_t* pcm, size_t samples);
+  bool injectAudioEnd();
 
   // This will move current activity to stack instead of deleting it
   void pushActivity(std::unique_ptr<Activity>&& activity);

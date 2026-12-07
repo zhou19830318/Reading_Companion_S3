@@ -52,9 +52,9 @@ class HomeActivity final : public Activity {
         return 2;
       case HomeMenuItem::CALENDAR:
         return 3;
-      case HomeMenuItem::STATS:
+      case HomeMenuItem::MANAGEMENT:
         return 4;
-      case HomeMenuItem::PLAN:
+      case HomeMenuItem::WEREAD:
         return 5;
       case HomeMenuItem::MARKETS:
         return 6;
@@ -94,9 +94,9 @@ class HomeActivity final : public Activity {
       case 3:
         return HomeMenuItem::CALENDAR;
       case 4:
-        return HomeMenuItem::STATS;
+        return HomeMenuItem::MANAGEMENT;
       case 5:
-        return HomeMenuItem::PLAN;
+        return HomeMenuItem::WEREAD;
       case 6:
         return HomeMenuItem::MARKETS;
       case 7:

@@ -11,6 +11,7 @@
 #include "OpdsServerStore.h"
 #include "PreIndexer.h"
 #include "ai/AiHubActivity.h"
+#include "ai/MeetingActivity.h"
 #include "boot_sleep/BootActivity.h"
 #include "boot_sleep/SleepActivity.h"
 #include "browser/OpdsBookBrowserActivity.h"
@@ -21,16 +22,16 @@
 #include "home/RecentBooksActivity.h"
 #include "learning/ReviewActivity.h"
 #include "markets/MarketActivity.h"
+#include "plan/ReadingManagementActivity.h"
+#include "weread/WeReadActivity.h"
 #if defined(ONEPAGE_S3)
 #include "multimedia/MultimediaActivity.h"
 #endif
 #include "network/CrossPointWebServerActivity.h"
 #include "pigeon/PigeonDeviceListActivity.h"
-#include "plan/ReadingPlanListActivity.h"
 #include "reader/ReaderActivity.h"
 #include "settings/OpdsServerListActivity.h"
 #include "settings/SettingsActivity.h"
-#include "stats/ReadingStatsActivity.h"
 #include "util/FullScreenMessageActivity.h"
 #include "voice/VoiceActivity.h"
 
@@ -283,19 +284,19 @@ void ActivityManager::goToCalendar() {
   replaceActivity(std::move(activity));
 }
 
-void ActivityManager::goToStats() {
-  auto activity = makeUniqueNoThrow<ReadingStatsActivity>(renderer, mappedInput);
+void ActivityManager::goToReadingManagement() {
+  auto activity = makeUniqueNoThrow<ReadingManagementActivity>(renderer, mappedInput);
   if (!activity) {
-    LOG_ERR("STATS", "OOM: activity");
+    LOG_ERR("READ", "OOM: activity");
     return;
   }
   replaceActivity(std::move(activity));
 }
 
-void ActivityManager::goToPlans() {
-  auto activity = makeUniqueNoThrow<ReadingPlanListActivity>(renderer, mappedInput);
+void ActivityManager::goToWeRead() {
+  auto activity = makeUniqueNoThrow<WeReadActivity>(renderer, mappedInput);
   if (!activity) {
-    LOG_ERR("PLAN", "OOM: activity");
+    LOG_ERR("WR", "OOM: activity");
     return;
   }
   replaceActivity(std::move(activity));
@@ -341,6 +342,17 @@ size_t ActivityManager::injectVoiceAudioChunk(const int16_t* pcm, size_t samples
 
 bool ActivityManager::injectVoiceAudioEnd() { return VoiceActivity::injectAudioEnd(); }
 
+bool ActivityManager::injectAudioBegin() {
+  return VoiceActivity::injectAudioBegin() || MeetingActivity::injectAudioBegin();
+}
+
+size_t ActivityManager::injectAudioChunk(const int16_t* pcm, size_t samples) {
+  const size_t accepted = VoiceActivity::injectAudioChunk(pcm, samples);
+  return accepted > 0 ? accepted : MeetingActivity::injectAudioChunk(pcm, samples);
+}
+
+bool ActivityManager::injectAudioEnd() { return VoiceActivity::injectAudioEnd() || MeetingActivity::injectAudioEnd(); }
+
 void ActivityManager::goToSleep(bool fromTimeout) {
   replaceActivity(std::make_unique<SleepActivity>(renderer, mappedInput, fromTimeout));
   loop();  // Important: sleep screen must be rendered immediately, the caller will go to sleep right after this returns
@@ -372,13 +384,14 @@ void ActivityManager::goHome(HomeMenuItem initialMenuItem, bool inheritCurrentTi
       initialMenuItem = HomeMenuItem::FILE_TRANSFER;
     } else if (activityName == "Review") {
       initialMenuItem = HomeMenuItem::REVIEW;
-    } else if (activityName == "ReadingStats") {
-      initialMenuItem = HomeMenuItem::STATS;
-    } else if (activityName == "ReadingPlans" || activityName == "ReadingPlanEdit" || activityName == "FreeTimeList" ||
+    } else if (activityName == "ReadingManagement" || activityName == "ReadingStats" ||
+               activityName == "ReadingPlans" || activityName == "ReadingPlanEdit" || activityName == "FreeTimeList" ||
                activityName == "FreeTimeEdit") {
-      initialMenuItem = HomeMenuItem::PLAN;
+      initialMenuItem = HomeMenuItem::MANAGEMENT;
     } else if (activityName == "Markets") {
       initialMenuItem = HomeMenuItem::MARKETS;
+    } else if (activityName == "WeRead") {
+      initialMenuItem = HomeMenuItem::WEREAD;
     } else if (activityName == "Voice") {
       initialMenuItem = HomeMenuItem::VOICE;
     } else if (activityName == "PigeonDevices" || activityName == "PigeonConversation") {

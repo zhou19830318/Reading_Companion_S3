@@ -377,6 +377,41 @@ static volatile size_t voiceRxExpect = 0;
 static volatile unsigned long voiceRxLastMs = 0;
 static volatile bool vrxDrainBusy = false;
 
+// Buffered upload (CMD:VOICE_RX_BUF): the streaming path above is paced by the
+// main loop, so a 17 s clip takes minutes to enter and the relay's ASR sees a
+// time-stretched stream (observed: ASR_NO_SPEECH after a full upload). Buffer
+// the whole burst in PSRAM at USB speed, then replay it at the 40 ms frame
+// cadence the microphone would produce, so the relay sees a normal real-time
+// capture. Debug-only: no microphone, no speaker.
+static uint8_t* vrxBuf = nullptr;
+static size_t vrxBufBytes = 0;
+static volatile size_t vrxBufPos = 0;
+static volatile bool vrxBufReady = false;
+static bool vrxReplayActive = false;
+static size_t vrxReplayPos = 0;
+static uint32_t vrxReplayNextMs = 0;
+static uint32_t vrxReplayStartMs = 0;
+// Buffered upload is read by the main loop straight from the CDC ring: the
+// drain task exists to keep the 512-byte HWCDC FIFO empty for the paced
+// streaming path, but at USB bulk rate its scheduling round-trip is the
+// bottleneck, and a full HWCDC ring silently drops bytes. 4 KB per 10 ms loop
+// tick is ~400 KB/s, comfortably above the 32 KB/s the clip represents.
+static volatile size_t vrxDirectRemaining = 0;
+static volatile unsigned long vrxDirectLastMs = 0;
+
+static void vrxBufferedReset() {
+  if (vrxBuf != nullptr) {
+    heap_caps_free(vrxBuf);
+    vrxBuf = nullptr;
+  }
+  vrxBufBytes = 0;
+  vrxBufPos = 0;
+  vrxBufReady = false;
+  vrxReplayActive = false;
+  vrxReplayPos = 0;
+  vrxDirectRemaining = 0;
+}
+
 static void vrxDrainTask(void*) {
   static uint8_t tmp[2048];
   for (;;) {
@@ -769,6 +804,29 @@ void loop() {
   // CMD:VOICE_RX arms a raw PCM upload: vrxDrainTask moves the binary bytes
   // into vrxRing; pair them into int16 samples here (odd bytes carried across
   // chunks) and feed the recorder.
+  // Buffered capture upload: pull the burst straight into PSRAM. The host
+  // writes at USB bulk rate and the 16 KB CDC ring must be emptied promptly
+  // (the ISR drops bytes when it fills), so read a few KB every loop tick.
+  const size_t directRemaining = vrxDirectRemaining;
+  if (directRemaining > 0) {
+    const int avail = logSerial.available();
+    if (avail > 0) {
+      const size_t n = std::min(std::min(static_cast<size_t>(avail), directRemaining), static_cast<size_t>(4096));
+      const size_t got = logSerial.readBytes(vrxBuf + vrxBufPos, n);
+      vrxBufPos += got;
+      vrxDirectRemaining = directRemaining - got;
+      vrxDirectLastMs = millis();
+      if (vrxDirectRemaining == 0) {
+        vrxBufReady = true;
+        LOG_INF("MTG", "buffered PCM upload done (%u bytes)", static_cast<unsigned>(vrxBufPos));
+      }
+    } else if (millis() - vrxDirectLastMs > 30000) {
+      // Host vanished mid-upload: settle the round with what arrived.
+      activityManager.injectAudioEnd();
+      logSerial.println("VOICE_RX timeout (partial capture settled)");
+      vrxBufferedReset();
+    }
+  }
   if (voiceRxExpect > 0 || vrxHead != vrxTail) {
     static uint8_t carry = 0;
     static bool haveCarry = false;
@@ -786,7 +844,7 @@ void loop() {
       }
     }
     if (ns > 0) {
-      activityManager.injectVoiceAudioChunk(samples, ns);
+      activityManager.injectAudioChunk(samples, ns);
     }
     if (voiceRxExpect == 0 && vrxHead == vrxTail) {
       haveCarry = false;
@@ -800,11 +858,48 @@ void loop() {
       voiceRxExpect = 0;
       vrxTail = vrxHead;
       haveCarry = false;
-      activityManager.injectVoiceAudioEnd();
+      activityManager.injectAudioEnd();
+      if (vrxBuf != nullptr) vrxBufferedReset();
       logSerial.println("VOICE_RX timeout (partial capture settled)");
     }
   }
-  if (voiceRxExpect == 0 && vrxHead == vrxTail && logSerial.available() > 0) {
+  // Buffered upload finished: feed the relay one 40 ms frame per tick, exactly
+  // like the microphone would. The budget caps catch-up after a long render so
+  // the main loop never stalls on a burst.
+  if (vrxBufReady && !vrxReplayActive) {
+    vrxBufReady = false;
+    vrxReplayActive = true;
+    vrxReplayPos = 0;
+    vrxReplayStartMs = millis();
+    vrxReplayNextMs = vrxReplayStartMs;
+    LOG_INF("MTG", "replaying buffered PCM (%u bytes)", static_cast<unsigned>(vrxBufBytes));
+  }
+  if (vrxReplayActive) {
+    int budget = 3;
+    while (budget-- > 0 && static_cast<int32_t>(millis() - vrxReplayNextMs) >= 0) {
+      const size_t samples = std::min<size_t>(640, (vrxBufBytes - vrxReplayPos) / 2);
+      if (samples == 0) {
+        vrxBufferedReset();
+        break;
+      }
+      if (!activityManager.injectAudioChunk(reinterpret_cast<const int16_t*>(vrxBuf + vrxReplayPos), samples)) {
+        LOG_INF("MTG", "buffered PCM replay cancelled");
+        activityManager.injectAudioEnd();  // release the capture the begin armed
+        vrxBufferedReset();
+        break;
+      }
+      vrxReplayPos += samples * sizeof(int16_t);
+      vrxReplayNextMs += 40;
+      if (vrxReplayPos >= vrxBufBytes) {
+        LOG_INF("MTG", "buffered PCM replay done (%u ms wall)", static_cast<unsigned>(millis() - vrxReplayStartMs));
+        const bool ok = activityManager.injectAudioEnd();
+        LOG_INF("MTG", "buffered capture end %s", ok ? "accepted" : "rejected");
+        vrxBufferedReset();
+        break;
+      }
+    }
+  }
+  if (voiceRxExpect == 0 && vrxDirectRemaining == 0 && vrxHead == vrxTail && logSerial.available() > 0) {
     String line = logSerial.readStringUntil('\n');
     if (line.startsWith("CMD:")) {
       String cmd = line.substring(4);
@@ -1276,14 +1371,40 @@ void loop() {
         const bool accepted = activityManager.injectVoiceTranscript(text.c_str());
         logSerial.printf("VOICE_TX %s (%u bytes)\n", accepted ? "accepted" : "rejected",
                          static_cast<unsigned>(text.length()));
+      } else if (cmd.startsWith("VOICE_RX_BUF ")) {
+        // Buffered variant: the host sends the whole clip as fast as USB
+        // allows, then the device replays it at real time (see vrxBuf above).
+        const unsigned long samples = static_cast<unsigned long>(cmd.substring(13).toInt());
+        if (samples == 0 || samples > 16000UL * 120) {
+          logSerial.println("VOICE_RX_BUF rejected (samples out of range)");
+        } else if (vrxBuf != nullptr || vrxReplayActive || voiceRxExpect > 0) {
+          logSerial.println("VOICE_RX_BUF rejected (capture busy)");
+        } else {
+          const size_t bytes = static_cast<size_t>(samples) * 2;
+          vrxBuf = static_cast<uint8_t*>(heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+          if (vrxBuf == nullptr) {
+            logSerial.println("VOICE_RX_BUF rejected (PSRAM alloc failed)");
+          } else if (!activityManager.injectAudioBegin()) {
+            heap_caps_free(vrxBuf);
+            vrxBuf = nullptr;
+            logSerial.println("VOICE_RX_BUF rejected (no idle voice/meeting capture)");
+          } else {
+            vrxBufBytes = bytes;
+            vrxBufPos = 0;
+            vrxBufReady = false;
+            vrxDirectRemaining = bytes;
+            vrxDirectLastMs = millis();
+            logSerial.printf("VOICE_RX_BUF ready %u bytes\n", static_cast<unsigned>(bytes));
+          }
+        }
       } else if (cmd.startsWith("VOICE_RX ")) {
         // Web-remote microphone: arm an external PCM capture, then stream
         // `samples` int16 samples (16 kHz mono) as raw binary, then VOICE_RX_END.
         const unsigned long samples = static_cast<unsigned long>(cmd.substring(9).toInt());
         if (samples == 0 || samples > 16000UL * 20) {
           logSerial.println("VOICE_RX rejected (samples out of range)");
-        } else if (!activityManager.injectVoiceAudioBegin()) {
-          logSerial.println("VOICE_RX rejected (not idle voice screen)");
+        } else if (!activityManager.injectAudioBegin()) {
+          logSerial.println("VOICE_RX rejected (no idle voice/meeting capture)");
         } else {
           vrxHead = 0;
           vrxTail = 0;
@@ -1292,7 +1413,7 @@ void loop() {
           logSerial.printf("VOICE_RX ready %lu bytes\n", samples * 2);
         }
       } else if (cmd == "VOICE_RX_END") {
-        const bool ok = activityManager.injectVoiceAudioEnd();
+        const bool ok = activityManager.injectAudioEnd();
         logSerial.printf("VOICE_RX_END %s\n", ok ? "accepted" : "rejected");
       } else if (cmd.startsWith("KEY ")) {
         // Debug: inject one synthetic press so device tests can drive the UI

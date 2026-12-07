@@ -141,6 +141,33 @@ def test_ws_dictation_returns_transcript_without_llm(client):
         assert msgs[-1]["requestId"] == "req-dict"
 
 
+def test_ws_meeting_mode_streams_one_final_per_sentence_then_minutes(client, monkeypatch):
+    # A meeting outlasts the 30 s voice-turn cap and the device's 512-byte event
+    # buffer, so the relay must report each ASR final separately and only
+    # summarize at audio.end.
+    transcript = "今天讨论项目进度与下周计划，并确认每个人负责的任务分工。"
+    monkeypatch.setenv("MOCK_ASR_TEXT", transcript)
+    reload_settings()
+    with client.websocket_connect("/api/v1/voice/stream", headers=HEADERS) as ws:
+        ws.send_json(session_start(request_id="req-mtg", mode="meeting"))
+        started = ws.receive_json()
+        assert started["type"] == "session.started"
+        sid = started["sessionId"]
+
+        ws.send_json({"type": "audio.start", "requestId": "req-mtg", "sessionId": sid})
+        for _ in range(25):  # 1 s of audio
+            ws.send_bytes(FRAME_40MS)
+        ws.send_json({"type": "audio.end", "requestId": "req-mtg", "sessionId": sid})
+
+        msgs = collect_until_terminal(ws)
+        types = [m["type"] for m in msgs]
+        finals = [m["text"] for m in msgs if m["type"] == "asr.final"]
+        assert finals == [transcript]
+        assert "llm.start" in types
+        assert "llm.delta" in types
+        assert types[-1] == "session.done"
+
+
 def test_ws_audio_before_session_start_is_rejected(client):
     with client.websocket_connect("/api/v1/voice/stream", headers=HEADERS) as ws:
         ws.send_json({"type": "audio.start", "requestId": "r", "sessionId": "s"})

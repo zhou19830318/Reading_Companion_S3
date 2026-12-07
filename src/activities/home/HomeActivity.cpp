@@ -21,12 +21,19 @@
 #include "fontIds.h"
 
 void HomeActivity::buildMenu() {
-  gridLabels = {tr(STR_BROWSE_FILES),  tr(STR_MENU_RECENT_BOOKS), tr(STR_REVIEW_TODAY), tr(STR_CALENDAR),
-                tr(STR_READING_STATS), tr(STR_READING_PLANS),     tr(STR_MARKETS),      tr(STR_VOICE)};
+  gridLabels = {tr(STR_BROWSE_FILES),
+                tr(STR_MENU_RECENT_BOOKS),
+                tr(STR_REVIEW_TODAY),
+                tr(STR_CALENDAR),
+                tr(STR_READING_MANAGEMENT),
+                tr(STR_WEREAD),
+                tr(STR_MARKETS),
+                tr(STR_VOICE)};
   // 万年历 reuses the clock tile: a dedicated bitmap would have to be authored
   // for every theme, and the clock already means "date/time" in this UI.
-  // 阅读计划 reuses the bookmark icon (a plan is a book plus a deadline).
-  gridIcons = {Folder, Recent, Review, UIIcon::Recent, UIIcon::Book, Bookmark, UIIcon::Market, Mic};
+  // 阅读管理 groups stats and plans behind one reading tile; 微信读书 uses the
+  // library icon so it does not read as another local-file shortcut.
+  gridIcons = {Folder, Recent, Review, UIIcon::Recent, UIIcon::Book, UIIcon::Library, UIIcon::Market, Mic};
 
   // Room for the full 4 x 3 grid before the tail is appended, so the vectors do
   // not reallocate (and copy every std::string) on each push_back.
@@ -227,11 +234,11 @@ void HomeActivity::loop() {
         case HomeMenuItem::CALENDAR:
           activityManager.goToCalendar();
           break;
-        case HomeMenuItem::STATS:
-          activityManager.goToStats();
+        case HomeMenuItem::MANAGEMENT:
+          activityManager.goToReadingManagement();
           break;
-        case HomeMenuItem::PLAN:
-          activityManager.goToPlans();
+        case HomeMenuItem::WEREAD:
+          activityManager.goToWeRead();
           break;
         case HomeMenuItem::MARKETS:
           activityManager.goToMarkets();

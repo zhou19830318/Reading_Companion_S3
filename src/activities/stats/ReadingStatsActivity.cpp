@@ -75,7 +75,7 @@ int ReadingStatsActivity::countActiveDays(const int32_t fromDayIndex, const int3
 
 void ReadingStatsActivity::loop() {
   if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
-    onGoHome(HomeMenuItem::STATS);
+    finish();
   }
 }
 

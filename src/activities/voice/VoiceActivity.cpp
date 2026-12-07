@@ -125,6 +125,11 @@ void VoiceActivity::onEnter() {
   // outlast the quiet stretches (thinking, typing, picking a tag).
   WIFI_IDLE.arm();
   WIFI_IDLE.hold();
+  // Push-to-talk is real-time upload: modem sleep stretches a 40 ms PCM frame
+  // to ~1 s (measured on the meeting path, same client), losing most of the
+  // utterance before the relay ever sees it. Keep the radio awake while this
+  // screen is frontmost; the idle manager powers it down after exit.
+  WiFi.setSleep(false);
   activeInstance_ = this;
   state_ = State::Idle;
   failReason_ = nullptr;
@@ -231,6 +236,7 @@ void VoiceActivity::onEnter() {
 }
 
 void VoiceActivity::onExit() {
+  WiFi.setSleep(true);
   WIFI_IDLE.release();  // ends the onEnter() hold; the idle countdown resumes
   if (activeInstance_ == this) activeInstance_ = nullptr;
   stopTts();

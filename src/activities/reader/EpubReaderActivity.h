@@ -103,6 +103,13 @@ class EpubReaderActivity final : public Activity {
   SavedPosition savedPositions[MAX_FOOTNOTE_DEPTH] = {};
   int footnoteDepth = 0;
 
+  // WeRead position sync. The cloud position is adopted on open (only when the
+  // local position has already been uploaded, so an offline read is never
+  // overwritten), and the position on exit is queued for the next online visit
+  // to the WeRead shelf.
+  void pullWeReadProgress();
+  void queueWeReadProgress();
+
   void renderContents(std::unique_ptr<Page> page, int orientedMarginTop, int orientedMarginRight,
                       int orientedMarginBottom, int orientedMarginLeft);
   void drawRuledLines(const Page& page, int fontId, int orientedMarginTop, int orientedMarginLeft,

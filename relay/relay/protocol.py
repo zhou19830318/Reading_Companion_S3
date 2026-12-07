@@ -31,8 +31,10 @@ AUDIO_FRAME_MS = 40
 AUDIO_FRAME_BYTES = AUDIO_SAMPLE_RATE * AUDIO_FRAME_MS // 1000 * 2  # 1280
 
 # session.start modes: "relay" runs ASR + LLM, "dictation" stops at the
-# transcript (voice bookmark / in-keyboard dictation).
-SESSION_MODES = frozenset({"relay", "dictation"})
+# transcript (voice bookmark / in-keyboard dictation), "meeting" streams a
+# long meeting through ASR only and turns the full transcript into structured
+# minutes when the device sends audio.end.
+SESSION_MODES = frozenset({"relay", "dictation", "meeting"})
 
 
 class ErrorCode(str, Enum):

@@ -24,8 +24,16 @@ device ──WS /api/v1/voice/stream──▶ relay ── WSS ──▶ DashSco
   （错误码：`BAD_PROTOCOL`、`UNAUTHORIZED`、`SERVER_OVERLOADED`、
   `ASR_CONNECTION_ERROR`、`ASR_AUTH_ERROR`、`ASR_RATE_LIMITED`、
   `ASR_NO_SPEECH`、`ASR_QUOTA_EXHAUSTED`……）。
-- `session.start` 的 `mode` 可选 `relay`（默认，ASR + LLM）或 `dictation`
-  （只返回 ASR transcript）；飞鸽传书的语音输入使用 `dictation`。
+- `session.start` 的 `mode` 可选 `relay`（默认，ASR + LLM）、`dictation`
+  （只返回 ASR transcript）或 `meeting`（长会议：ASR 逐句上报，`audio.end`
+  后用整场逐字稿生成结构化纪要，并从 `llm.delta` 流式返回）；飞鸽传书的语音
+  输入使用 `dictation`，设备端会议助手使用 `meeting`。`meeting` 的音频上限由
+  `MEETING_MAX_AUDIO_SECONDS`（默认 7200）控制，不受 `MAX_AUDIO_SECONDS`
+  （默认 30 秒）约束；纪要输出预算与总超时分别为
+  `MEETING_SUMMARY_MAX_OUTPUT_TOKENS`（默认 1200）与
+  `MEETING_SUMMARY_TIMEOUT_SECONDS`（默认 90），逐字稿不足 20 字时不调用模型，
+  直接返回一条提示。`meeting` 的 `asr.final` 只携带新句子（设备侧自行拼接），
+  避免超过设备 512 字节的事件缓冲。
 - 带内错误不会关闭连接；协议/认证违规才会关闭。
 - 握手请求头：`Authorization: Bearer <token>`、`X-Device-Id`、
   `X-Voice-Protocol: 1`。
@@ -85,7 +93,11 @@ RELAY_DEVICE_TOKEN=... python tools/load_test.py --pcm speech.pcm \
 
 `ASR_PROVIDER` 支持 `mock`、`paraformer`/`dashscope`（DashScope）以及
 `local-sensevoice`（本机 `127.0.0.1:18100/v1/asr`）；`LLM_PROVIDER` 支持
-`mock` 或 DashScope。DashScope 真实凭据只存放在
+`mock` 或 DashScope。本地 SenseVoice 只接受整段 PCM，relay 会按
+`LOCAL_ASR_CHUNK_SECONDS`（默认 20 s）切块顺序转写，因此会议可以超过
+`MAX_AUDIO_SECONDS` 的 30 s 单轮上限。每个分块是批量请求而非实时流，读取
+超时用 `LOCAL_ASR_TIMEOUT_SECONDS`（默认 60 s），不占用 `ASR_FINISH_TIMEOUT`
+（默认 8 s）的实时结束预算；本地端点也显式直连，不走宿主机的代理环境变量。DashScope 真实凭据只存放在
 `/etc/reading-companion/voice-relay.env`（`DASHSCOPE_API_KEY`、
 `DASHSCOPE_WORKSPACE_ID`、`DASHSCOPE_REGION`）；参见
 `deploy/voice-relay.env.example`。启动日志会为每个 provider 打印完整的

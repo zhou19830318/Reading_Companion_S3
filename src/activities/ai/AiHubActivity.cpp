@@ -6,10 +6,12 @@
 #include <memory>
 
 #include "activities/ai/AiImageActivity.h"
+#include "activities/ai/MeetingActivity.h"
 #include "activities/voice/VoiceActivity.h"
 #include "components/UITheme.h"
 #include "components/icons/ai_chat96.h"
 #include "components/icons/ai_image96.h"
+#include "components/icons/mascot_listen128.h"
 #include "fontIds.h"
 
 void AiHubActivity::onEnter() {
@@ -37,9 +39,12 @@ void AiHubActivity::loop() {
     if (selectedIndex == 0) {
       LOG_INF("AIHUB", "opening chat");
       activityManager.pushActivity(std::make_unique<VoiceActivity>(renderer, mappedInput));
-    } else {
+    } else if (selectedIndex == 1) {
       LOG_INF("AIHUB", "opening image generation");
       activityManager.pushActivity(std::make_unique<AiImageActivity>(renderer, mappedInput));
+    } else {
+      LOG_INF("AIHUB", "opening meeting notes");
+      activityManager.pushActivity(std::make_unique<MeetingActivity>(renderer, mappedInput));
     }
     return;
   }
@@ -67,6 +72,7 @@ void AiHubActivity::render(RenderLock&&) {
   const ChoiceCard cards[ROW_COUNT] = {
       {tr(STR_AI_CHAT), tr(STR_AI_HUB_TAGLINE), AiChat96Icon, 96},
       {tr(STR_AI_IMAGE), tr(STR_AI_IMAGE_HINT), AiImage96Icon, 96},
+      {tr(STR_MEETING), tr(STR_MEETING_HINT), MascotListenIcon, 128},
   };
   GUI.drawChoiceCards(renderer, Rect{screen.x, contentTop, screen.width, contentHeight}, ROW_COUNT, selectedIndex,
                       cards);

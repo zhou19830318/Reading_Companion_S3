@@ -15,6 +15,7 @@
 #include <ReadingSessionLog.h>
 #include <TtsPlayer.h>
 #include <Utf8.h>
+#include <WeReadClient.h>
 #include <WiFi.h>
 #include <WifiIdleManager.h>
 #include <esp_heap_caps.h>
@@ -380,6 +381,11 @@ void EpubReaderActivity::onEnter() {
     }
   }
 
+  // WeRead: adopt the account's cloud position before the first section is
+  // laid out, so a book opened from the shelf (or from recents) resumes where
+  // the phone left off. A queued local position wins until it is uploaded.
+  pullWeReadProgress();
+
   // Save current epub as last opened epub and add to recent books
   APP_STATE.openEpubPath = epub->getPath();
   APP_STATE.saveToFile();
@@ -393,6 +399,101 @@ void EpubReaderActivity::onEnter() {
 
   // Trigger first update
   requestUpdate();
+}
+
+void EpubReaderActivity::pullWeReadProgress() {
+  if (!epub) return;
+  std::string bookId;
+  if (!WeRead::Client::bookIdFromPath(epub->getPath(), bookId)) return;
+  // No Wi-Fi means no cloud position: the local page is authoritative.
+  if (WiFi.status() != WL_CONNECTED) return;
+
+  WeRead::Client client;
+  if (!client.loadSession()) return;
+  if (client.hasPendingProgress(bookId)) return;
+
+  // A first open can spend a while laying out a chapter; keep the idle manager
+  // from powering the radio down while the progress request is still running.
+  struct WifiHold {
+    WifiHold() { WIFI_IDLE.hold(); }
+    ~WifiHold() { WIFI_IDLE.release(); }
+  } wifiHold;
+
+  WeRead::CloudProgress progress;
+  if (client.fetchProgress(bookId, progress) != WeRead::Result::Ok || progress.chapterUid.empty()) return;
+
+  const auto name = std::string("weread-") + progress.chapterUid + ".xhtml";
+  int spine = -1;
+  for (int index = 0; index < epub->getSpineItemsCount(); ++index) {
+    const auto& href = epub->getSpineItem(index).href;
+    if (href.substr(href.find_last_of('/') + 1) == name) {
+      spine = index;
+      break;
+    }
+  }
+  if (spine < 0) {
+    LOG_DBG("ERS", "WeRead cloud chapter %s not in this EPUB", progress.chapterUid.c_str());
+    return;
+  }
+
+  // The server's word offset is already a fraction of the chapter. A
+  // whole-book percentage, when that is all it reports, has to be mapped
+  // through the spine's own progress range first.
+  float fraction = 0.0f;
+  if (progress.hasChapterFraction) {
+    fraction = std::clamp(progress.chapterFraction, 0.0f, 1.0f);
+  } else if (progress.hasPercent) {
+    fraction = std::clamp(progress.percent / 100.0f, 0.0f, 1.0f);
+    const float start = epub->calculateProgress(spine, 0.0f);
+    const float end = epub->calculateProgress(spine, 1.0f);
+    if (end > start) fraction = std::clamp((fraction - start) / (end - start), 0.0f, 1.0f);
+  } else {
+    return;
+  }
+
+  if (currentSpineIndex != spine) {
+    currentSpineIndex = cachedSpineIndex = spine;
+    nextPageNumber = cachedChapterTotalPageCount = 0;
+  }
+  pendingPercentJump = true;
+  pendingSpineProgress = fraction;
+  LOG_INF("ERS", "WeRead position pulled: chapter %s offset=%u%% of chapter", progress.chapterUid.c_str(),
+          static_cast<unsigned>(fraction * 100.0f + 0.5f));
+}
+
+void EpubReaderActivity::queueWeReadProgress() {
+  if (!epub) return;
+  std::string bookId;
+  if (!WeRead::Client::bookIdFromPath(epub->getPath(), bookId)) return;
+  const int spineCount = epub->getSpineItemsCount();
+  if (spineCount <= 0) return;
+
+  // End-of-book is the spine-count sentinel; report the last chapter at 100%.
+  const bool finished = currentSpineIndex >= spineCount;
+  const int spine = std::clamp(currentSpineIndex, 0, spineCount - 1);
+  float fraction = 1.0f;
+  if (!finished) {
+    // A section that failed to load has no page to report; keep the previous
+    // queued position instead of claiming the chapter was finished.
+    if (!section || section->pageCount == 0) return;
+    fraction =
+        std::clamp(static_cast<float>(section->currentPage) / static_cast<float>(section->pageCount), 0.0f, 1.0f);
+  }
+
+  const auto& href = epub->getSpineItem(spine).href;
+  const auto name = href.substr(href.find_last_of('/') + 1);
+  if (name.size() <= 13 || name.compare(0, 7, "weread-") != 0 || name.compare(name.size() - 6, 6, ".xhtml") != 0) {
+    return;
+  }
+  const auto chapterUid = name.substr(7, name.size() - 13);
+
+  const auto percent =
+      static_cast<uint32_t>(std::clamp(epub->calculateProgress(spine, fraction), 0.0f, 1.0f) * 100.0f + 0.5f);
+  WeRead::Client client;
+  if (!client.loadSession()) return;
+  if (client.queueProgress(bookId, chapterUid, fraction, percent)) {
+    LOG_DBG("ERS", "WeRead position queued at %u%%", percent);
+  }
 }
 
 void EpubReaderActivity::startReadingSession(const int64_t nowSec) {
@@ -425,6 +526,11 @@ void EpubReaderActivity::onExit() {
   // Stop and join the TTS worker before the section/book state it reads goes
   // away. The worker also holds the Wi-Fi idle hold, so release it first.
   stopReadAloud(false);
+
+  // WeRead: persist the position locally before the EPUB and its section go
+  // away. Uploading happens on the next online WeRead entry so leaving a book
+  // never waits on the network.
+  queueWeReadProgress();
 
   // RH-01: flush the reading session (best effort). onPause() may already have
   // closed it; finish() is a no-op then, so a push+pop never double-writes.

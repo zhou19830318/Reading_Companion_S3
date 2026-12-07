@@ -3,9 +3,9 @@
 #include "activities/Activity.h"
 #include "util/ButtonNavigator.h"
 
-// The AI hub: one chooser between the two AI front-ends (chat and image
-// generation). Home's 助手 entry lands here; each row pushes its activity so
-// Back returns to the hub. A chooser instead of two home rows keeps the home
+// The AI hub: one chooser between the AI front-ends (chat, image generation,
+// meeting notes). Home's 助手 entry lands here; each row pushes its activity so
+// Back returns to the hub. A chooser instead of three home rows keeps the home
 // menu's one-entry-per-feature shape (HomeActivity::menuItems).
 class AiHubActivity final : public Activity {
  public:
@@ -17,7 +17,7 @@ class AiHubActivity final : public Activity {
   void render(RenderLock&&) override;
 
  private:
-  static constexpr int ROW_COUNT = 2;
+  static constexpr int ROW_COUNT = 3;
   int selectedIndex = 0;
   ButtonNavigator buttonNavigator;
 };

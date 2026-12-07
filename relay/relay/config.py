@@ -58,6 +58,15 @@ class Settings(BaseSettings):
     asr_language_hints: str = Field("zh,en", alias="ASR_LANGUAGE_HINTS")
     asr_chunk_ms: int = Field(100, alias="ASR_CHUNK_MS")
     asr_local_url: str = Field("http://127.0.0.1:18100/v1/asr", alias="ASR_LOCAL_URL")
+    # SenseVoice is a batch transcriber, but a meeting outlasts both its 30 s
+    # voice-turn cap and a sane RAM buffer. Cut the stream into fixed chunks
+    # and transcribe each; 20 s keeps every request small while leaving enough
+    # context for sentence punctuation.
+    local_asr_chunk_seconds: float = Field(20.0, gt=0, le=300, alias="LOCAL_ASR_CHUNK_SECONDS")
+    # ASR_FINISH_TIMEOUT is a realtime budget (DashScope final after audio.end,
+    # 8 s); one 20 s batch chunk can take longer than that on a CPU SenseVoice
+    # worker, so the local request gets its own read timeout.
+    local_asr_timeout_seconds: float = Field(60.0, gt=0, le=900, alias="LOCAL_ASR_TIMEOUT_SECONDS")
     # The ASR upstream's own concurrency limit: the DashScope account quota for
     # the realtime model, or the worker count of a local SenseVoice service.
     # The second ceiling on capacity: more sessions than it allows only produce
@@ -254,6 +263,10 @@ class Settings(BaseSettings):
 
     # --- limits / timeouts (docs section 8) --------------------------------
     max_audio_seconds: int = Field(30, alias="MAX_AUDIO_SECONDS")
+    # A meeting is one long session; the 30 s voice-turn cap would cut it off.
+    meeting_max_audio_seconds: int = Field(7200, alias="MEETING_MAX_AUDIO_SECONDS")
+    meeting_summary_max_output_tokens: int = Field(1200, alias="MEETING_SUMMARY_MAX_OUTPUT_TOKENS")
+    meeting_summary_timeout_seconds: float = Field(90.0, alias="MEETING_SUMMARY_TIMEOUT_SECONDS")
     max_llm_output_tokens: int = Field(256, alias="MAX_LLM_OUTPUT_TOKENS")
     max_reply_chars: int = Field(500, alias="MAX_REPLY_CHARS")
     session_idle_timeout_seconds: int = Field(60, alias="SESSION_IDLE_TIMEOUT_SECONDS")

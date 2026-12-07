@@ -145,7 +145,9 @@ if [[ -f "$ENV_FILE" ]]; then
               "RELAY_PIGEON_DIR=$RELAY_ROOT/run/pigeon" \
               "RELAY_DEVICE_DIR=$RELAY_ROOT/run/devices" \
               "RELAY_LIBRARY_DIR=$RELAY_ROOT/run/library" \
-              "RELAY_RUNTIME_DIR=$RELAY_ROOT/run/config"; do
+              "RELAY_RUNTIME_DIR=$RELAY_ROOT/run/config" \
+              MEETING_MAX_AUDIO_SECONDS=7200 LOCAL_ASR_CHUNK_SECONDS=20 \
+              LOCAL_ASR_TIMEOUT_SECONDS=60; do
         key=${kv%%=*}
         grep -q "^${key}=" "$ENV_FILE" || echo "$kv" >> "$ENV_FILE"
     done
@@ -187,6 +189,8 @@ RELAY_DEVICE_TOKEN=$TOKEN
 RELAY_ADMIN_TOKEN=$ADMIN
 $provider_block
 MAX_AUDIO_SECONDS=30
+# One meeting is one long session; the 30 s voice-turn cap must not cut it off.
+MEETING_MAX_AUDIO_SECONDS=7200
 MAX_LLM_OUTPUT_TOKENS=256
 MAX_REPLY_CHARS=500
 SESSION_IDLE_TIMEOUT_SECONDS=60
