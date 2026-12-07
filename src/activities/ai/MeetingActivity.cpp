@@ -517,7 +517,10 @@ void MeetingActivity::render(RenderLock&&) {
   const char* btn3 = nullptr;
   const char* btn4 = nullptr;
   if (state_ == State::Idle) {
-    btn2 = tr(STR_MEETING_START);
+    // The hint box is 106 px wide; the full STR_MEETING_START (6 CJK glyphs)
+    // overflows the screen edge, so the button hint uses the short form while
+    // the body above already spells out what starts.
+    btn2 = tr(STR_START);
   } else if (state_ == State::Recording) {
     btn2 = tr(STR_MEETING_STOP);
   } else if (state_ == State::Error) {
