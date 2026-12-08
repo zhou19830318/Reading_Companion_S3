@@ -1,18 +1,23 @@
 # Architecture Overview
 
-This repo is the CrossPoint port for the self-designed **OnePage** reader, built
-with PlatformIO targeting the **ESP32-C61** (single-core RISC-V, with quad PSRAM
-enabled). Upstream CrossPoint runs on the Xteink X4/X3 with an ESP32-C3; the
-architecture below is shared, and board-specific behaviour is isolated in
-`lib/hal/` plus `#ifdef ONEPAGE_C61` guards.
+This repo is the CrossPoint port for the self-designed **OnePage V3.1** reader,
+built with PlatformIO targeting the **ESP32-S3R8** (dual-core Xtensa LX7,
+16 MB QIO flash, 8 MB OPI PSRAM). Upstream CrossPoint runs on the Xteink X4/X3
+with an ESP32-C3; the architecture below is shared, and board-specific behaviour
+is isolated in `lib/hal/` plus `ONEPAGE_S3` / `ONEPAGE_C61` guards. The early
+C61 board still builds as `[env:onepage]` but is not a release target.
 
-At a high level, it is firmware that uses an activity-driven application architecture loop with persistent settings/state, SD-card-first caching, and a rendering pipeline optimized for e-ink constraints.
+Pin map, partitions and toolchain facts are in [hardware.md](../hardware.md).
+
+At a high level, it is firmware that uses an activity-driven application
+architecture loop with persistent settings/state, SD-card-first caching, and a
+rendering pipeline optimized for e-ink constraints.
 
 ## System at a glance
 
 ```mermaid
 graph TD
-    A[Hardware: ESP32-C61 + SD + E-ink + Buttons] --> B[open-onepage-sdk]
+    A[Hardware: OnePage V3.1 / ESP32-S3R8 + SD + E-ink + keys] --> B[open-onepage-sdk]
     B --> C[lib/hal wrappers]
     C --> D[src/main.cpp runtime loop]
     D --> E[Activities layer]
@@ -25,6 +30,10 @@ graph TD
     E --> L[GfxRenderer]
     L --> M[E-ink display buffer]
 ```
+
+All SD access goes through `HalStorage` (SdFat is not thread-safe); all buttons
+go through `MappedInputManager` logical buttons; all UI drawing goes through
+`UITheme`/`GfxRenderer`.
 
 ## Runtime lifecycle
 
@@ -47,7 +56,9 @@ flowchart TD
     K -->|Yes| L[Persist state and enter deep sleep]
 ```
 
-In each loop iteration, the firmware updates input, runs the active activity, handles auto-sleep/power behavior, and applies a short delay policy to balance responsiveness and power.
+In each loop iteration, the firmware updates input, runs the active activity,
+handles auto-sleep/power behavior, and applies a short delay policy to balance
+responsiveness and power.
 
 ## Activity model
 
@@ -58,6 +69,9 @@ Some flows use `src/activities/ActivityWithSubactivity.h` to host nested activit
 - `loop()` handles per-frame behavior
 - `skipLoopDelay()` and `preventAutoSleep()` are used by long-running flows (for example web server mode)
 
+Activities are heap-allocated and deleted on exit. Free resources in reverse
+order in `onExit()`, and delete FreeRTOS tasks before the activity object.
+
 Top-level activity groups:
 
 - `src/activities/home/`: home and library navigation
@@ -65,6 +79,8 @@ Top-level activity groups:
 - `src/activities/settings/`: settings menus and configuration
 - `src/activities/network/`: Wi-Fi selection, AP/STA mode, file transfer server
 - `src/activities/boot_sleep/`: boot and sleep transitions
+- `src/activities/voice/`, `markets/`, `pigeon/`, `weread/`, `learning/`,
+  `stats/`, `plan/`: OnePage cloud, commerce and reading-management flows
 
 ## Reader and content pipeline
 
@@ -87,54 +103,13 @@ flowchart LR
 
 Why caching matters:
 
-- SRAM is tight on both the C3 (upstream) and the C61 (this port), so expensive parsed/layout data is persisted to SD; only a few large one-off buffers opt into PSRAM
-- repeat opens/page navigation can reuse cached data instead of full reparsing
+- SRAM is tight, so expensive parsed/layout data is persisted to SD; only a few
+  large one-off buffers opt into PSRAM
+- repeat opens/page navigation reuse cached data instead of reparsing
 
-## Reader internals call graph
-
-This diagram zooms into the EPUB path to show the main control and data flow from activity entry to on-screen draw.
-
-```mermaid
-flowchart TD
-    A[ReaderActivity onEnter] --> B{File type}
-    B -->|EPUB| C[Create Epub object]
-    B -->|XTC/TXT| Z[Use format-specific reader]
-
-    C --> D[Epub load]
-    D --> E[Locate container and OPF]
-    E --> F[Build or load BookMetadataCache]
-    F --> G[Load TOC and spine]
-    G --> H[Load CSS cache or parse manifest/base-dir CSS]
-
-    H --> I[EpubReaderActivity]
-    I --> J{Section cache exists for current settings?}
-    J -->|Yes| K[Read section bin from SD cache]
-    J -->|No| L[Parse chapter HTML and layout text]
-    L --> M[Apply typography settings and hyphenation]
-    M --> N[Write section cache bin]
-
-    K --> O[Build page model]
-    N --> O
-    O --> P[GfxRenderer draw calls]
-    P --> Q[HAL display framebuffer update]
-    Q --> R[E-ink refresh policy]
-
-    S[SETTINGS singleton] -. influences .-> J
-    S -. influences .-> M
-    T[APP_STATE singleton] -. persists .-> U[Reading progress and resume context]
-    U -. used by .-> I
-```
-
-Notes:
-
-- CSS files are collected from the OPF manifest and, when needed, discovered by
-  streaming ZIP paths under the OPF content base directory; the firmware avoids
-  preloading the full ZIP central directory for large books.
-- "section cache exists" depends on cache-busting parameters such as font,
-  viewport size, paragraph alignment, hyphenation, embedded CSS, image rendering,
-  and Focus Reading settings
-- rendering favors reusing precomputed layout data to keep page turns responsive on constrained hardware
-- progress/session state is persisted so the reader can reopen at the last position after reboot/sleep
+Current cache versions (`book.bin` v8, `section.bin` v28) are documented in
+[file-formats.md](../file-formats.md). Any layout-affecting setting or format
+change must bump the version so old caches rebuild.
 
 ## State and persistence
 
@@ -182,7 +157,12 @@ Server behavior:
 - browser APIs for file management, settings, fonts, OPDS servers, and saved Wi-Fi networks
 - activity requests faster loop responsiveness while server is running
 
-Endpoint reference: `docs/webserver-endpoints.md`.
+Endpoint reference: `docs/webserver-endpoints.md`. mDNS is not compiled in
+(the Arduino `ESPmDNS` API is stubbed), so only the printed IP address works.
+
+Cloud features (voice, AI tutor, dictionary, notes, markets, Pigeon, WeRead) go
+through the self-hosted VoiceRelay; the device holds only the relay URL,
+Device ID and token. See [relay/README.md](../../relay/README.md).
 
 ## Build-time generated assets
 
@@ -206,7 +186,9 @@ When editing related source assets, regenerate via normal build steps/scripts.
 - `src/activities/voice/`, `src/activities/markets/`, `src/activities/pigeon/`: OnePage-only activities (relay voice assistant, market board, Pigeon messaging)
 - `lib/VoiceRelay/`, `lib/Markets/`, `lib/Pigeon/`, `lib/ChatLog/`, `lib/Notes/`: the server-backed clients, chat history and voice-bookmark store
 - `src/network/html/`: the four web UI page sources; `scripts/sync_web_core.py` + `scripts/build_html.py` turn them into the inlined `*.generated.h` assets
-- `docs/`: user and technical documentation
+- `.agents/skills/`: project skills, including `esp32-project-development`
+  (ESP32 production checklist) and `ui-ux-pro-max`
+- `docs/`: current reference documentation only (see [docs/README.md](../README.md))
 
 ## Embedded constraints that shape design
 

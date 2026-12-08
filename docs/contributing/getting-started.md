@@ -1,19 +1,26 @@
 # Getting Started
 
 This guide helps you build and run the OnePage firmware locally. It is the
-CrossPoint port for the self-designed **OnePage** reader (**ESP32-C61**), so the
-hardware-specific steps below differ from upstream CrossPoint (X3/X4, ESP32-C3).
+CrossPoint port for the self-designed **OnePage V3.1** reader
+(**ESP32-S3R8**: 16 MB QIO flash, 8 MB OPI PSRAM, 800×480 e-paper). The early
+ESP32-C61 board still builds as `[env:onepage]`, but it is not the target of
+this repository.
+
+Hardware facts (SoC, pin map, partitions, toolchain, verification checklist)
+live in [docs/hardware.md](../hardware.md); do not guess GPIOs from upstream
+CrossPoint (X3/X4, ESP32-C3).
 
 ## Prerequisites
 
-- PlatformIO Core (`pio`) or VS Code + PlatformIO IDE (pioarduino)
-- Python 3.8+ (PlatformIO itself needs Python 3.10+; if your `pio` runs on an
-  older interpreter use `~/.platformio/penv/bin/pio`)
+- PlatformIO Core (`pio`, preferably pioarduino) or VS Code + PlatformIO IDE
+- Python 3.10+ (PlatformIO itself needs 3.10+; if your `pio` runs on an older
+  interpreter use `~/.platformio/penv/bin/pio`)
 - `clang-format` 21+ in your `PATH` (CI uses clang-format 21)
 - USB-C cable supporting data transfer
 - A OnePage reader for hardware testing
 
-If `./bin/clang-format-fix` fails with either of these errors, install clang-format 21:
+If `./bin/clang-format-fix` fails with either of these errors, install
+clang-format 21:
 
 - `clang-format: No such file or directory`
 - `.clang-format: error: unknown key 'AlignFunctionDeclarations'`
@@ -47,7 +54,7 @@ The reported major version must be 21 or newer.
 
 ```sh
 git clone https://github.com/zhou19830318/Reading_Companion_S3.git
-cd Reading_Companion
+cd Reading_Companion_S3
 ```
 
 There are **no submodules** — the board SDK (`open-onepage-sdk/`: EInkDisplay,
@@ -64,22 +71,29 @@ chmod +x .githooks/pre-commit
 ## Build
 
 ```sh
-pio run -e onepage          # OnePage / ESP32-C61  ← the target of this repo
+pio run -e onepage_s3        # default target: OnePage S3
+pio run -e onepage           # legacy ESP32-C61 board only
 ```
 
-`platformio.ini` also keeps the upstream `default` (X4 / ESP32-C3), `slim` and
-`gh_release*` environments; they are retained for parity with upstream but are
-not what you flash onto a OnePage.
+`platformio.ini` also keeps the upstream `default` (X4 / ESP32-C3) environment
+and the release variants `gh_release`, `gh_release_rc` and `slim`; all shipped
+variants inherit `onepage_s3_common`, so a release cannot silently target the
+wrong board. The platform package is pinned to
+`platform-espressif32` 55.03.37 via URL.
 
 ## Flash
 
 ```sh
-pio run -e onepage --target upload
+pio run -e onepage_s3 --target upload
 ```
 
 If PlatformIO's upload stage fails on a Puya-flash board, flash manually with
 `esptool --no-stub` — see the [Install firmware](../../README.md#安装固件)
-section, which documents the Winbond vs Puya split.
+section, which documents the Winbond vs Puya split. Probe the chip first:
+
+```sh
+~/.platformio/penv/bin/python -m esptool --chip esp32s3 -p /dev/ttyACM0 flash-id
+```
 
 ## Web UI pages
 
@@ -99,13 +113,19 @@ drift. Generated `*.generated.h` files are gitignored.
 
 ```sh
 ./bin/clang-format-fix
+pio check --fail-on-defect medium --fail-on-defect high
 python3 scripts/sync_web_core.py --check
 python3 scripts/build_html.py
-pio run -e onepage
+pio run -e onepage_s3
 ```
+
+The build succeeding only proves it compiles. Changes to display, input, audio,
+SD or power handling also need the on-device checklist in
+[hardware.md §5](../hardware.md#5-真机验证清单).
 
 ## What to read next
 
+- [Hardware and build facts](../hardware.md)
 - [Architecture Overview](./architecture.md)
 - [Development Workflow](./development-workflow.md)
 - [Testing and Debugging](./testing-debugging.md)

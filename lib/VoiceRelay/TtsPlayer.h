@@ -9,7 +9,7 @@
 
 // Text-to-speech playback over the relay's /api/v1/tts socket.
 //
-// Protocol (relay side, already deployed — docs/s3-peripherals-integration-plan.md §6.2):
+// Protocol (relay side: see relay/README.md, TTS API):
 //   device -> {"type":"tts.start","id":N,"text":"…","lang":"zh"}
 //   relay  -> {"type":"tts.meta","rate":16000,"ch":1,"bits":16,"voice":"…"}
 //   relay  -> <binary s16le, 16 kHz mono, 8 KB frames>

@@ -28,7 +28,9 @@
 
 CrossPoint 是开源电子书阅读器固件——社区共建、完全可折腾、永久免费。本移植保留其引擎核心，并适配 OnePage 设备。
 
-**运行于：** 自研 **OnePage** 阅读器（ESP32-S3R8，16 MB flash + 8 MB PSRAM；C61 版仍可用 `[env:onepage]` 构建）。OnePage 开源硬件项目的一部分——固件 · 板卡（PCB）· 3D 外壳 · 网站；硬件与 3D 文件与固件一同包含在该项目中。
+**运行于：** 自研 **OnePage** 阅读器（ESP32-S3R8，240 MHz，16 MB QIO flash + 8 MB OPI PSRAM，800×480 单色电子纸；C61 旧板仍可用 `[env:onepage]` 构建）。OnePage 开源硬件项目的一部分——固件 · 板卡（PCB）· 3D 外壳 · 网站；硬件与 3D 文件与固件一同包含在该项目中。
+
+引脚、分区、工具链与真机验证清单集中在 [硬件与构建事实](./docs/hardware.md)；本页只保留使用与开发入口。
 
 ## 特色功能一览
 
@@ -87,7 +89,7 @@ CrossPoint 是开源电子书阅读器固件——社区共建、完全可折腾
 
 - **自定义字体**：把喜欢的字体装到 SD 卡，包括 CJK 字族。
 
-- **倾斜翻页** —— 仅上游 X3 硬件支持；OnePage 板没有 IMU，本移植保留其代码路径可编译但不启用。
+- **倾斜翻页** —— X3 用 QMI8658 陀螺仪，OnePage V3.1 用 MSA311 加速度计，统一由 `HalTiltGesture` 处理；没有运动传感器的板卡不显示该设置（角速度 + 累计角度双阈值，拿起后 300 ms 不触发）。
 
 - **书库工作流**：文件夹浏览、隐藏文件开关、长按删除、最近阅读、SD 缓存管理。
 
@@ -308,30 +310,24 @@ OnePage S3 有 MAX98357A 功放，可以播放 SD 卡上的 MP3，也能直接�
 - [SD 卡字体](./docs/sd-card-fonts.md)
 - [故障排查](./docs/troubleshooting.md)
 
-**架构与模块**
+**架构与硬件**
 
+- [硬件与构建事实](./docs/hardware.md) —— SoC / flash / PSRAM、引脚映射、分区表、工具链与真机验证清单
 - [Activity 管理器](./docs/activity-manager.md) —— 页面栈与生命周期
-- [文件格式](./docs/file-formats.md) —— 书籍 / 缓存的磁盘布局
+- [文件格式](./docs/file-formats.md) —— `book.bin` v8、`section.bin` v28 与 SD 卡布局
+- [AI 原生 V1 接口契约](./docs/ai-native/api-v1.md) —— passage_id、引用问答与离线同步
 - [i18n](./docs/i18n.md) —— 翻译与 CJK 字体覆盖
 - [专注阅读](./docs/focus-reading.md)
 - [翻页性能基线](./docs/reading-page-turn-baseline.md)
-
-**计划与需求**
-
-- [AI 原生智能阅读终端实施计划](./docs/AI原生智能阅读终端_可行性评估与实施计划.md) —— 可行性、端云边界与 V1–V4 分期（V1/V1.1 已实施，正文常驻划线延后）
-- [AI 原生落地任务清单](./docs/tasks/2026-11-19-ai-native-implementation.md) —— 分阶段任务与验收
-- [阅读记录 RH-01](./docs/tasks/2026-11-22-reading-history-rh01.md) / [每日聚合与热力图 RH-02/03](./docs/tasks/2026-11-23-reading-history-rh02-rh03.md)
-- [阅读计划 RP-01/02](./docs/tasks/2026-11-23-reading-plan-rp01-rp02.md) / [本地建议 RP-03](./docs/tasks/2026-11-24-reading-plan-rp03.md)
-- [UI 走查与优化](./docs/ui/2026-11-23-ui-audit.md)
-- [v4.0 开发计划](./docs/v4.0-development-plan.md) —— 历史实施计划
-- [产品需求文档（PRD）](<./docs/OnePage_additional%20_PRD.md>) —— 历史需求稿
-- [语音助手移植计划](./docs/voice-openclaw-port-plan.md) —— 历史记录；其中的 OpenClaw 路径已从固件移除，现全部走 relay
-- [项目范围](./SCOPE.md)
 
 **贡献**
 
 - [贡献者文档](./docs/contributing/README.md)
 - [翻译指南](./docs/translators.md)
+- [项目范围](./SCOPE.md) / [治理](./GOVERNANCE.md)
+
+> 已完成的开发计划、任务记录与 UI 走查不再保留在仓库中；需要追溯时用
+> `git log -- docs/` 查看历史版本。
 
 ---
 
@@ -386,10 +382,14 @@ git cherry-pick <commit>   # 挑选与板卡无关的阅读引擎修复
 
 ```bash
 ./bin/clang-format-fix                # 格式化代码树（clang-format 21）
+pio check --fail-on-defect medium --fail-on-defect high   # 与 CI 一致
 python3 scripts/sync_web_core.py --check   # 共享 Web CSS/JS 漂移门禁
 python3 scripts/build_html.py         # 重新生成内联的 Web 页面
 pio run -e onepage_s3                 # S3 目标必须构建无警告错误
 ```
+
+构建成功只代表可编译；改动显示、输入、音频、SD 或电源相关代码后，按
+[硬件与构建事实](./docs/hardware.md#5-真机验证清单) 的清单在真机上复测。
 
 ### 调试
 
@@ -431,7 +431,9 @@ Windows 上可能需要少量调整。
 | `lib/VoiceRelay`、`lib/voice`、`lib/ChatLog`、`lib/Notes`、`lib/Markets`、`lib/NetBootstrap`、`lib/OpdsParser` | AI 与云服务客户端：VoiceRelay 语音 / 文本 / 图片协议、录音、聊天历史、书签、行情、网络与 OPDS 辅助 |
 | `lib/Pigeon`、`src/activities/pigeon/` | 飞鸽传书：relay HTTP 客户端、设备列表、会话界面、语音 / 键盘发送、按时间显示与双向清空 |
 | `open-onepage-sdk/` | 内嵌的 OnePage 板卡 SDK（EInkDisplay、InputManager、BatteryMonitor、SDCardManager；C61 / S3 共用）—— 非子模块，经 `platformio.ini` 的 `symlink://` 条目接入 |
-| `boards/`、`partitions.csv`、`sdkconfig.onepage` | PlatformIO 板卡定义（`onepage-s3.json` / `onepage-c61.json`）与 flash / PSRAM 配置 |
+| `boards/`、`partitions.csv` | PlatformIO 板卡定义（`onepage-s3.json` / `onepage-c61.json`）、双 OTA 分区表 |
+| `docs/hardware.md` | 固定硬件事实：SoC / flash / PSRAM、完整引脚表、分区与构建工具链 |
+| `.agents/skills/` | 项目技能：`esp32-project-development`（ESP32 生产级开发）与 `ui-ux-pro-max` |
 | `scripts/` | 构建辅助 —— `build_html.py`、`sync_web_core.py`、`gen_i18n.py`、`generate_mascot_icons.py`、`debugging_monitor.py`、真机截图 `device_test.py` |
 | `src/network/html/` | Web 界面源页面；`*.generated.h` 产物已 gitignore，每次构建重新生成 |
 | `relay/` | 自建 **VoiceRelay** FastAPI 服务器 —— 实时 ASR、流式 LLM、图片生成、行情上游、飞鸽传书消息存储（`relay/relay/`）、离线词典数据（`dict-data/`）、部署脚本与测试 |

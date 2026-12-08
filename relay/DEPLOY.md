@@ -11,10 +11,12 @@
                                                         │
                             ┌───────────────────────────┴──────────────────────┐
                             ▼                                                  ▼
-                    DashScope 实时 ASR                                DashScope LLM / 生图
-                  (paraformer-realtime-v2)                          (qwen-flash / wanx)
+              ASR：DashScope paraformer  或                        LLM / 生图：
+              本地 SenseVoice（分块转写）                      qwen-flash / wanx（或 mock）
 ```
 
+- nginx dev 站监听 `:8080`（`ws://`），prod 站监听 `:443`（`wss://`）；
+  同一份 relay 进程也可被 Windows 安装包直接暴露在 `:8080`。
 - 设备**只持有 token**，云厂商 API Key 只存在服务器上。
 - 万年历与朗读走同一台 relay：`GET /api/v1/weather`（IP 定位 + open-meteo）与
   `WS /api/v1/tts`（edge-tts -> 16 kHz PCM），两者都不需要云厂商 key。
@@ -133,7 +135,7 @@ nginx 示例（dev/prod 两套配置已包含）：
 - `/api/v1/reader/`：关闭 buffering，读超时 300s；
 - `/api/v1/sync/`：4 MiB JSON 批次上限。
 
-`/admin` 仍只允许本机访问或 `?token=`，反代不会暴露它；远程管理请用 SSH 隧道。生产环境务必给设备入口配 TLS，否则 token 与书稿内容都是明文。
+`/admin` 由 nginx 代理并加 `limit_req`（5 r/s、burst 10）：本机可直接访问，远程必须带 `RELAY_ADMIN_TOKEN`；也可继续用 SSH 隧道。生产环境务必给设备入口配 TLS，否则 token 与书稿内容都是明文。
 
 ## 1. 打包
 
@@ -316,6 +318,25 @@ curl -s -H "Authorization: Bearer $TOKEN" -H "X-Device-Id: reading-companion-001
 - 设备连不上：先确认安全组 8080、nginx 站点已 enable、token 与 env 一致（`sudo grep RELAY_DEVICE_TOKEN /etc/reading-companion/voice-relay.env`）。
 - 日志脱敏过滤器保证 API key 不会进日志；`/metrics` 仅内网可访问。
 
+## 7.1 部署验收（每次安装 / 升级后）
+
+按顺序确认，前一步失败就不要继续：
+
+1. `systemctl status reading-companion-relay --no-pager` 为 `active (running)`，
+   重启次数没有持续增长。
+2. `curl -s localhost:8000/healthz | jq .` 返回存活；`/readyz` 的
+   `asr` / `llm` / `dict` / `t2i` 与预期一致（`dict` 必须是 `local`）。
+3. dev 模式再测 nginx：`curl -s localhost:8080/healthz`；prod 模式用域名 + TLS。
+4. 管理页能看到设备三要素与容量配置；设备注册表与 `run/` 数据目录可写。
+5. 设备侧：填入 Relay URL / Device ID / Token 后，AI 助手能完成一轮
+   录音 → 转写 → 回答；`/api/v1/device/config` 的 `features.pigeon` 等能力键
+   与当前版本一致。
+6. 需要时跑 `tools/test_client.py`（协议）与 `tools/load_test.py`（并发）
+   回归；记录 relay release 时间戳、设备固件版本与结果。
+
+部署成功不等于功能已验证：音频链路、TLS、功耗与弱网行为仍需真机复测；
+无法测试的项要在交付记录里明确写出。
+
 ## 8. dev 与 prod 模式
 
 | | dev（当前现网） | prod |
@@ -327,7 +348,7 @@ curl -s -H "Authorization: Bearer $TOKEN" -H "X-Device-Id: reading-companion-001
 ## 9. 安全基线
 
 - 长期云密钥在 `voice-relay.env`（root:voice-relay 640）；设备 Token 在 `run/devices/devices.json`（0600）。它们永不入库、永不下发到设备（设备只拿到自己的 Token 和 relay 配置），也不回显到 Web UI。
-- 管理页面 `/admin` **仅本机可访问**（127.0.0.1/::1），nginx 不代理；需要远程时用 SSH 隧道或 `RELAY_ADMIN_TOKEN`。
+- 管理页面 `/admin` 本机可直连；nginx 代理时会加 `limit_req`，远程必须带 `RELAY_ADMIN_TOKEN`（或走 SSH 隧道）。
 - Windows 防火墙规则只对“专用网络”放行 8080/tcp；公网使用请加 Caddy/nginx 反代 wss://。
 - systemd 沙箱：`ProtectSystem=strict` + 仅放行 `logs/`、`run/` 两个写路径；`NoNewPrivileges`、`PrivateTmp`。
 - 设备认证靠 `Authorization: Bearer` + 可选 `ALLOWED_DEVICE_IDS` 白名单；空 token 配置拒绝启动。注册表非空时改用 `/admin/devices` 中的设备与 Token（旧 Token 轮换后保留 15 分钟）。

@@ -1,6 +1,6 @@
 #pragma once
 
-// Voice note line format (docs/v4.0-development-plan.md M2): one file per
+// Voice note line format: one file per
 // book under /.crosspoint/notes/<base>.ntf, append-only JSONL-shaped lines:
 //
 //   NTF1 <tsMs> <spineIndex> <pageNumber> <pageCount> "<escaped text>"\n

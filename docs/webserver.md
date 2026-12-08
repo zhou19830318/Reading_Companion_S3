@@ -41,7 +41,7 @@
 - 指向 Web URL 的二维码
 - 直接的 IP URL，例如 `http://192.168.1.102/`
 
-在 OnePage（ESP32-C61）构建中，mDNS 为空桩实现，因此 `http://crosspoint.local/` **无法** 解析——请始终使用同一网络中的手机、平板或电脑上屏幕上打印的 IP URL（或编码在二维码中的 URL）。
+OnePage 固件（S3 / 旧 C61）未编译 mDNS，为空桩实现，因此 `http://crosspoint.local/` **无法** 解析——请始终使用同一网络中的手机、平板或电脑上屏幕上打印的 IP URL（或编码在二维码中的 URL）。
 
 ## 创建热点模式
 

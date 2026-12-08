@@ -1,32 +1,46 @@
-# OnePage SDK — Arduino/PlatformIO board support (ESP32-C61)
+# OnePage SDK — Arduino/PlatformIO board support (ESP32-C61 / ESP32-S3R8)
 
-Board-support package (BSP) for the self-designed **OnePage** e-reader (**ESP32-C61**): display, input, battery, and SD-card drivers, plus dev tools. Designed to be included as a **git submodule** in a PlatformIO project (the `crosspoint-onepage` firmware uses it at `open-onepage-sdk/`).
+Board-support package (BSP) for the self-designed **OnePage** e-reader:
+display, input, battery and SD-card drivers.
 
-> **Based on the [OpenX4 E-Paper Community SDK](https://github.com/open-x4-epaper/community-sdk)** (MIT). This is the OnePage/ESP32-C61 adaptation — drivers reworked for the C61 hardware (Arduino framework). A separate ESP-IDF SDK (`onepage-reader-sdk-idf`) is planned for the future native firmware.
+This copy is **vendored in the firmware tree** (`open-onepage-sdk/`) and wired in
+through the `symlink://` entries in `platformio.ini` — it is not a git submodule
+for this project, and a clone needs no `git submodule update`. The firmware only
+uses the four libraries below; board-specific pin maps live in the firmware HAL
+([`lib/hal/HalGPIO.h`](../lib/hal/HalGPIO.h)) and are documented in
+[`docs/hardware.md`](../docs/hardware.md).
+
+> **Based on the [OpenX4 E-Paper Community SDK](https://github.com/open-x4-epaper/community-sdk)**
+> (MIT). Drivers are reworked for the OnePage hardware (Arduino framework).
 
 ## Contents
 
-```
-onepage-reader-sdk-arduino/
+```text
+open-onepage-sdk/
 ├── libs/
 │   ├── hardware/
-│   │   ├── BatteryMonitor/     battery gauge
-│   │   ├── InputManager/       buttons (front ADC ladder + side keys + power), #ifdef ONEPAGE_C61
-│   │   └── SDCardManager/      SD card
+│   │   ├── BatteryMonitor/     battery voltage / charge state
+│   │   ├── InputManager/       4-key front ADC ladder + side keys + power
+│   │   └── SDCardManager/      SD card over SPI
 │   └── display/
-│       └── EInkDisplay/        SSD1677 e-paper driver (incl. command/waveform sequences)
+│       └── EInkDisplay/        SSD1677 e-paper driver (800×480)
 └── tools/
 ```
 
 Each lib is self-contained and PlatformIO-friendly (`library.json`).
 
-## Adding to a PlatformIO project
+## Targets
 
-```bash
-git submodule add git@github.com:MoveCall/onepage-reader-sdk-arduino.git open-onepage-sdk
-```
+| Target | Board definition | Status |
+|---|---|---|
+| ESP32-S3R8 | `boards/onepage-s3.json` | default / release (`onepage_s3`) |
+| ESP32-C61 | `boards/onepage-c61.json` | legacy (`onepage`); not a release target |
 
-Then reference the libs in `platformio.ini`:
+`InputManager` keeps both pin maps behind `ONEPAGE_S3` / `ONEPAGE_C61`.
+`EInkDisplay` drives the same SSD1677 panel on both boards; the C61 shares the
+EPD SPI bus with the SD card, while the S3 uses a separate HSPI bus for SD.
+
+## Using it from another PlatformIO project
 
 ```ini
 lib_deps =
@@ -38,4 +52,5 @@ lib_deps =
 
 ## License
 
-MIT — see [LICENSE](./LICENSE). Preserves the OpenX4 community-sdk copyright plus the OnePage C61 port.
+MIT — see [LICENSE](./LICENSE). Preserves the OpenX4 community-sdk copyright plus
+the OnePage port.

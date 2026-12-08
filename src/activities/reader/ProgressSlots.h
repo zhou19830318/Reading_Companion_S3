@@ -3,7 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 
-// FR-01 dual-slot reading progress (docs/v4.0-development-plan.md M1).
+// FR-01 dual-slot reading progress.
 //
 // Problem this solves: ProgressFile::writeAtomic() guarantees progress.bin is
 // never TORN, but the FAT replace is remove + rename — two directory

@@ -5,7 +5,7 @@
 
 #include "NoteFormat.h"
 
-// SD-backed voice notes (docs/v4.0-development-plan.md M2): append-only NTF1
+// SD-backed voice notes: append-only NTF1
 // files under /.crosspoint/notes/, one file per book. This is the only layer
 // that touches HalStorage for notes; the activities render from the structures
 // filled here and never open a file themselves.

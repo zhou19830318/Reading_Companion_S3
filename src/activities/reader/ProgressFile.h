@@ -63,7 +63,7 @@ inline bool writeAtomic(const std::string& cachePath, const uint8_t* data, size_
   return true;
 }
 
-// ── FR-01 dual-slot layer (docs/v4.0-development-plan.md M1) ───────────────
+// ── FR-01 dual-slot layer (NVS-free progress redundancy) ───────────────
 // writeAtomic above guarantees the canonical progress.bin is never torn but
 // still loses the position entirely when power dies between its remove and
 // rename. writeDualSlot adds two redundant slot files + a tiny freshness

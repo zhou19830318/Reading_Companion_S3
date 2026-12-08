@@ -500,7 +500,7 @@ void TxtReaderActivity::renderStatusBar() const {
 }
 
 void TxtReaderActivity::saveProgress() {
-  // FR-01 dual-slot (docs/v4.0-development-plan.md M1): the payload is the
+  // FR-01 dual-slot progress: the payload is the
   // same 4 bytes the legacy progress.bin carried; writeDualSlot adds two
   // redundant slot copies + a freshness record so a power cut during the
   // FAT remove+rename can no longer lose the position entirely.

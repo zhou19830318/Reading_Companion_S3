@@ -9,7 +9,7 @@
 //
 // One WebSocket carries JSON control frames both ways plus raw binary PCM
 // frames from the device. This header owns the exact bytes of the control
-// protocol (docs/Reading_Companion_realtime_agent .md section 4), so the host
+// protocol (relay/README.md, voice stream), so the host
 // test suite in test/voice_relay_codec can exercise them without an ESP32.
 // The device-only transport (WebSocketsClient) lives in VoiceRelayClient.
 //

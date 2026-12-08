@@ -4,7 +4,7 @@
 #include <cstring>
 #include <vector>
 
-// Host tests for the FR-01 dual-slot progress layout (docs/v4.0-development-plan.md M1).
+// Host tests for the FR-01 dual-slot progress layout.
 // The firmware links these exact translation units (ProgressSlots.cpp).
 namespace {
 

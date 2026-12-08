@@ -22,7 +22,7 @@
 2. 仔细检查 IP 地址
    - 确保输入正确
    - 开头要包含 `http://`
-   - 在 OnePage 上，请始终使用屏幕上打印的 IP 地址——mDNS 未编译进 C61 构建，因此 `http://crosspoint.local/` 永远无法解析
+   - 在 OnePage 上，请始终使用屏幕上打印的 IP 地址——固件未编译 mDNS（C61 / S3 均如此），因此 `http://crosspoint.local/` 永远无法解析
 3. 如果你正在使用 VPN，尝试将其禁用
 4. 某些网络启用了“客户端隔离”——请使用创建热点模式，或与你的网络管理员确认
 
@@ -88,4 +88,13 @@
 
 **问题：** **设置 → 系统 → 检查更新** 提供了下载。
 
-该条目仍在轮询上游 CrossPoint 版本发布，其发布的是 ESP32-C3 镜像。它与 OnePage（ESP32-C61）不兼容——请忽略它，改为通过 USB 刷写；参见 [README](../README.md#安装固件)。
+该条目仍在轮询上游 CrossPoint 版本发布，其发布的是 ESP32-C3 镜像。它与 OnePage（ESP32-S3R8 / 旧 C61）不兼容——请忽略它，改为通过 USB 刷写；参见 [README](../README.md#安装固件) 与 [硬件与构建事实](hardware.md)。
+
+### 烧录失败 / 启动循环
+
+1. 先确认芯片与 flash：
+   `~/.platformio/penv/bin/python -m esptool --chip esp32s3 -p /dev/ttyACM0 flash-id`。
+   Puya（`85`）板改 `--no-stub -b 115200`，Winbond（`ef`）可走 stub。
+2. 用最新构建产物重新烧录，不要手抄偏移：`pio run -e onepage_s3 -t upload`。
+3. 接串口看启动日志（`pio device monitor -b 115200`）：芯片 / PSRAM、SD 挂载、显示初始化、`CROSSPOINT_VERSION`。
+4. 若反复重启，删除 SD 卡上的 `/.crosspoint/` 后重试；仍失败则检查供电与 USB 线（仅充电线无法烧录）。

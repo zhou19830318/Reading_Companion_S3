@@ -8,7 +8,7 @@
 - UDP 发现监听器：端口 8134
 - WebDAV：端口 80，由同一 HTTP 服务器处理
 
-示例使用 `crosspoint.local`。在 OnePage (ESP32-C61) 构建中未编译 mDNS，
+示例使用 `crosspoint.local`。OnePage 固件（S3 / 旧 C61）未编译 mDNS，
 因此该主机名永远不会解析成功 —— 请在下面每个示例中将其替换为设备屏幕上
 显示的 IP 地址。
 
