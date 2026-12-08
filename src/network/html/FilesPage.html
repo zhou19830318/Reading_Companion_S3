@@ -1407,8 +1407,12 @@ input[type=range]::-moz-range-thumb{width:18px;height:18px;border-radius:50%;bac
 .set-row{display:flex;align-items:center;gap:var(--s3);min-height:var(--row);
   padding:var(--s2) 0;border-bottom:1px solid rgba(255,255,255,.04)}
 .set-row:last-child{border-bottom:0}
-.set-row>label,.set-row .set-label{flex:1 1 auto;min-width:0;font-size:var(--t-md);color:var(--fg);
-  margin:0;text-transform:none;letter-spacing:0;font-weight:500}
+.set-row>label:not(.toggle-switch),.set-row .set-label{flex:1 1 auto;min-width:0;font-size:var(--t-md);
+  color:var(--fg);margin:0;text-transform:none;letter-spacing:0;font-weight:500}
+/* A toggle is a <label> child of .set-row; keep it at its intrinsic 44x24
+   instead of letting the row-label rule flex it across the control column. */
+.set-row>label.toggle-switch{flex:0 0 auto;width:44px;margin-left:auto;padding:0}
+.set-row>.btn{flex:0 0 auto}
 .set-row .set-desc{display:block;font-size:var(--t-xs);color:var(--fg-mut);font-weight:400;
   margin-top:1px}
 .set-row select,.set-row input[type=text],.set-row input[type=password],.set-row input[type=url]{
@@ -1436,7 +1440,7 @@ input[type=range]::-moz-range-thumb{width:18px;height:18px;border-radius:50%;bac
 /* ── Buttons ──────────────────────────────────────────────────────────── */
 .btn{display:inline-flex;align-items:center;justify-content:center;gap:7px;min-height:var(--row);
   padding:0 var(--s4);border:var(--hair);border-radius:var(--r-md);cursor:pointer;font:inherit;
-  font-size:var(--t-sm);font-weight:600;background:var(--surface-2);color:var(--fg);
+  font-size:var(--t-sm);font-weight:600;background:var(--surface-2);color:var(--fg);white-space:nowrap;
   text-decoration:none;transition:transform 120ms,background 150ms,border-color 150ms,opacity 150ms}
 .btn:hover{background:var(--surface-3);border-color:var(--border-2)}
 .btn:active{transform:translateY(1px)}
