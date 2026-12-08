@@ -1,6 +1,12 @@
 {
   "version": 1,
   "skills": {
+    "esp32-project-development": {
+      "source": "zhou19830318/esp32-project-development",
+      "sourceType": "github",
+      "skillPath": "SKILL.md",
+      "computedHash": "63b649d3f5d1d6e4f872d31fd6946a401c43f8562ab5f71e6b872a6e11370719"
+    },
     "ui-ux-pro-max": {
       "source": "nextlevelbuilder/ui-ux-pro-max-skill",
       "sourceType": "github",
