@@ -171,13 +171,16 @@ CrossPoint 是开源电子书阅读器固件——社区共建、完全可折腾
    - **Winbond**（`ef`）：支持 stub + 压缩，较快：
      ```bash
      esptool --chip esp32s3 -p <port> -b 921600 write-flash \
-       --flash-mode qio --flash-freq 80m --flash-size 16MB 0x0 onepage-s3-firmware-*.bin
+       --flash-mode dio --flash-freq 80m --flash-size 16MB 0x0 onepage-s3-firmware-*.bin
      ```
    - **Puya** PY25Q128HA（`85`，V3.1 板常见）：stub 压缩会崩溃 —— **必须**加 `--no-stub`（约 380 秒）：
      ```bash
      esptool --chip esp32s3 --no-stub -p <port> -b 115200 write-flash \
-       --flash-mode qio --flash-freq 80m --flash-size 16MB 0x0 onepage-s3-firmware-*.bin
+       --flash-mode dio --flash-freq 80m --flash-size 16MB 0x0 onepage-s3-firmware-*.bin
      ```
+   > **注意：** 合并镜像包含 bootloader，`write-flash` 的 `--flash-mode` 会重写它的头。
+   > 本板必须用 `dio`；用 `qio` 会把 bootloader 头改成 QIO，设备会以 `TG0WDT_SYS_RST` 循环重启。
+   > 只烧 `firmware.bin` 到 `0x10000` 时不受此影响。
    成功与否以输出中的 "Hash of data verified" 行为准，不要依据 esptool 的退出码判断。
 
 <details>

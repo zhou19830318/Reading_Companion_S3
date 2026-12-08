@@ -59,8 +59,10 @@ jobs:
           BIN="onepage-s3-firmware-${VERSION}.bin"
           # Offsets match partitions.csv and the hardware-verified local merge:
           # bootloader @ 0x0, partition table @ 0x8000, app @ 0x10000.
+          # Keep DIO: merge-bin rewrites the bootloader header, and a QIO header
+          # boot-loops on the PY25Q128HA/Winbond boards (verified 2026-12-08).
           python -m esptool --chip esp32s3 merge-bin -o "${BIN}" \
-            --flash-mode qio --flash-freq 80m --flash-size 16MB \
+            --flash-mode dio --flash-freq 80m --flash-size 16MB \
             0x0 .pio/build/onepage_s3/bootloader.bin \
             0x8000 .pio/build/onepage_s3/partitions.bin \
             0x10000 .pio/build/onepage_s3/firmware.bin
