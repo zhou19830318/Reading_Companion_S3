@@ -1,5 +1,6 @@
 #include "MultimediaActivity.h"
 
+#include <Arduino.h>
 #include <GfxRenderer.h>
 #include <HalStorage.h>
 #include <I18n.h>
@@ -9,6 +10,7 @@
 #include <WifiIdleManager.h>
 
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 #include <utility>
 #include <variant>
@@ -39,6 +41,8 @@ std::string stemOf(const std::string& path) {
   return dot == std::string::npos ? name : name.substr(0, dot);
 }
 }  // namespace
+
+MultimediaActivity* MultimediaActivity::scanOwner = nullptr;
 
 void MultimediaActivity::loadTracks() {
   tracks.clear();
@@ -80,11 +84,13 @@ void MultimediaActivity::onEnter() {
   // different activity), so the tab vector is built once.
   tabInfos = {{tr(STR_MUSIC), true}, {tr(STR_RADIO), false}};
   loadTracks();
+  loadFavorites();
   requestUpdate();
 }
 
 void MultimediaActivity::onExit() {
   Activity::onExit();
+  scanOwner = nullptr;
   tracks.clear();
   tracks.shrink_to_fit();
   searchQuery.clear();
@@ -95,9 +101,48 @@ int MultimediaActivity::rowCount() const {
   if (tab == Tab::Local) {
     return static_cast<int>(tracks.size());
   }
-  // The fixed rows exist even when the list is empty so the user can retry the
-  // other region or search without leaving the screen.
-  return kRadioFixedRows + stationCount;
+  if (radioPane == RadioPane::Menu) {
+    return kRadioMenuRows;
+  }
+  return currentStationCount() + (canRescan() ? 1 : 0);
+}
+
+bool MultimediaActivity::canRescan() const {
+  // Favourites are local and search is uncached, so only the auto-scanned
+  // regions have a 12-hour cache worth bypassing.
+  return radioMode == RadioMode::Chinese || radioMode == RadioMode::Worldwide;
+}
+
+int MultimediaActivity::listSelection() const {
+  if (focus != Focus::List) {
+    return -1;
+  }
+  if (tab == Tab::Local) {
+    return trackIndex;
+  }
+  if (radioPane == RadioPane::Menu) {
+    return menuIndex;
+  }
+  // stationIndex -1 is the 重新扫描 row; actual stations start at row 1.
+  if (canRescan()) {
+    return stationIndex < 0 ? 0 : stationIndex + 1;
+  }
+  return stationIndex;
+}
+
+const Radio::Station* MultimediaActivity::currentStations() const {
+  return radioMode == RadioMode::Favorites ? favorites : stations;
+}
+
+int MultimediaActivity::currentStationCount() const {
+  return radioMode == RadioMode::Favorites ? favoriteCount : stationCount;
+}
+
+void MultimediaActivity::loadFavorites() {
+  favoriteCount = Radio::loadFavorites(favorites, Radio::MAX_FAVORITES);
+  if (favoriteCount < 0) {
+    favoriteCount = 0;
+  }
 }
 
 void MultimediaActivity::openTrack() {
@@ -117,34 +162,127 @@ void MultimediaActivity::openTrack() {
 }
 
 void MultimediaActivity::openStation() {
-  const int index = rowIndex - kRadioFixedRows;
-  if (index < 0 || index >= stationCount) {
+  const int count = currentStationCount();
+  if (stationIndex < 0 || stationIndex >= count) {
     return;
   }
+  const Radio::Station* list = currentStations();
   std::vector<MediaItem> playlist;
-  playlist.reserve(static_cast<size_t>(stationCount));
-  for (int i = 0; i < stationCount; ++i) {
-    playlist.push_back({stations[i].name, stations[i].url, /*stream=*/true});
+  playlist.reserve(static_cast<size_t>(count));
+  for (int i = 0; i < count; ++i) {
+    playlist.push_back({list[i].name, list[i].url, /*stream=*/true});
   }
   activityManager.pushActivity(
-      std::make_unique<MediaPlayerActivity>(renderer, mappedInput, std::move(playlist), index));
+      std::make_unique<MediaPlayerActivity>(renderer, mappedInput, std::move(playlist), stationIndex));
+}
+
+void MultimediaActivity::toggleFavorite() {
+  const int count = currentStationCount();
+  if (stationIndex < 0 || stationIndex >= count) {
+    return;
+  }
+  const Radio::Station& target = currentStations()[stationIndex];
+
+  int found = -1;
+  for (int i = 0; i < favoriteCount; ++i) {
+    if (Radio::sameStation(favorites[i], target)) {
+      found = i;
+      break;
+    }
+  }
+
+  if (found >= 0) {
+    for (int i = found; i + 1 < favoriteCount; ++i) {
+      favorites[i] = favorites[i + 1];
+    }
+    --favoriteCount;
+    if (radioMode == RadioMode::Favorites) {
+      stationCount = favoriteCount;
+      if (stationIndex >= stationCount) {
+        stationIndex = std::max(0, stationCount - 1);
+      }
+    }
+    LOG_INF("MM", "removed favorite: %s", target.name);
+  } else {
+    if (favoriteCount >= Radio::MAX_FAVORITES) {
+      LOG_INF("MM", "favorite list full");
+      return;
+    }
+    favorites[favoriteCount++] = target;
+    LOG_INF("MM", "added favorite: %s", target.name);
+  }
+
+  Radio::saveFavorites(favorites, favoriteCount);
+  requestUpdate();
+}
+
+void MultimediaActivity::startRadioMode(RadioMode mode, bool ignoreCache) {
+  radioMode = mode;
+  radioIgnoreCache = ignoreCache;
+  radioPane = RadioPane::Stations;
+  stationIndex = 0;
+  stationCount = 0;
+  radioLoaded = false;
+  radioFailed = false;
+  favoriteHoldHandled = false;
+  if (mode != RadioMode::Search) {
+    searchQuery.clear();
+  }
+
+  if (mode == RadioMode::Favorites) {
+    radioIgnoreCache = false;
+    loadFavorites();
+    stationCount = favoriteCount;
+    radioLoaded = true;
+    requestUpdate();
+    return;
+  }
+
+  ensureWifiAndLoadRadio();
+  requestUpdate();
+}
+
+void MultimediaActivity::openRadioMenuRow() {
+  switch (menuIndex) {
+    case 0:
+      startRadioMode(RadioMode::Favorites);
+      break;
+    case 1:
+      startRadioMode(RadioMode::Chinese);
+      break;
+    case 2:
+      startRadioMode(RadioMode::Worldwide);
+      break;
+    case 3:
+      startSearch();
+      break;
+    default:
+      break;
+  }
 }
 
 void MultimediaActivity::loadRadio() {
-  if (radioLoading) {
+  if (radioLoading || radioMode == RadioMode::Favorites || radioMode == RadioMode::None) {
     return;
   }
   radioLoading = true;
   radioFailed = false;
+  scanDone = 0;
+  scanTotal = 0;
   // Paint the popup before the blocking fetch: a 2-5 s dead frame reads as a hang.
   requestUpdateAndWait();
 
   WIFI_IDLE.arm();
   WIFI_IDLE.hold();
-  const char* country = radioWorldwide ? nullptr : kRadioCountry;
-  stationCount = searchQuery.empty()
-                     ? Radio::fetchStations(stations, Radio::MAX_STATIONS, country)
-                     : Radio::searchStations(stations, Radio::MAX_STATIONS, searchQuery.c_str(), country);
+  const char* country = radioMode == RadioMode::Worldwide ? nullptr : kRadioCountry;
+  scanOwner = this;
+  if (radioMode == RadioMode::Search) {
+    stationCount = Radio::searchStations(stations, Radio::MAX_STATIONS, searchQuery.c_str(), country, &scanProgress);
+  } else {
+    stationCount = Radio::fetchStations(stations, Radio::MAX_STATIONS, country, &scanProgress, radioIgnoreCache);
+  }
+  radioIgnoreCache = false;
+  scanOwner = nullptr;
   WIFI_IDLE.release();
 
   radioLoading = false;
@@ -153,8 +291,46 @@ void MultimediaActivity::loadRadio() {
   if (radioFailed) {
     stationCount = 0;
   }
-  rowIndex = 0;
+  // An empty region list leaves the 重新扫描 row selected, so Confirm can retry
+  // immediately instead of pointing at a row that does not exist.
+  stationIndex = stationCount > 0 || !canRescan() ? 0 : -1;
   requestUpdate();
+}
+
+void MultimediaActivity::rescanStations() {
+  if (!canRescan() || radioLoading || rescanPending) {
+    return;
+  }
+  // Reconnect before clearing the station list. WifiSelectionActivity tries the
+  // saved networks first; a cancel/failure returns to the existing list instead
+  // of showing the generic "no Wi-Fi" error screen.
+  if (!WiFi.isConnected()) {
+    auto wifi = makeUniqueNoThrow<WifiSelectionActivity>(renderer, mappedInput);
+    if (!wifi) {
+      LOG_ERR("MM", "OOM: Wi-Fi selection");
+      return;
+    }
+    rescanPending = true;
+    startActivityForResult(std::move(wifi), [this](const ActivityResult& result) {
+      if (result.isCancelled || !WiFi.isConnected()) {
+        rescanPending = false;
+      }
+    });
+    return;
+  }
+  LOG_INF("MM", "rescan requested for region %d", static_cast<int>(radioMode));
+  startRadioMode(radioMode, /*ignoreCache=*/true);
+}
+
+void MultimediaActivity::scanProgress(int done, int total) {
+  if (scanOwner == nullptr) {
+    return;
+  }
+  scanOwner->scanDone = done;
+  scanOwner->scanTotal = total;
+  // loadRadio() is blocking the main loop, so a deferred update would never be
+  // painted. Waiting here is what makes the probe progress visible.
+  scanOwner->requestUpdateAndWait();
 }
 
 void MultimediaActivity::ensureWifiAndLoadRadio() {
@@ -183,16 +359,28 @@ void MultimediaActivity::ensureWifiAndLoadRadio() {
   });
 }
 
-void MultimediaActivity::toggleRadioRegion() {
-  radioWorldwide = !radioWorldwide;
-  radioLoaded = false;
-  stationCount = 0;
-  rowIndex = kRadioFixedRows - 1;  // stay on the region row
-  radioPendingFetch = true;
-  requestUpdate();
-}
-
 void MultimediaActivity::startSearch() {
+  // Ask for Wi-Fi before the keyboard: typing first and only then discovering
+  // that the link is down is the confusing "no Wi-Fi" error users hit before.
+  // WifiSelectionActivity auto-connects a saved network and falls back to the
+  // network list, so this is one prompt either way.
+  if (!WiFi.isConnected()) {
+    auto wifi = makeUniqueNoThrow<WifiSelectionActivity>(renderer, mappedInput);
+    if (!wifi) {
+      LOG_ERR("MM", "OOM: Wi-Fi selection");
+      return;
+    }
+    searchPendingKeyboard = true;
+    startActivityForResult(std::move(wifi), [this](const ActivityResult& result) {
+      if (result.isCancelled || !WiFi.isConnected()) {
+        // No error screen: a cancelled or failed connection just returns to
+        // the radio hub, where the user can pick another entry.
+        searchPendingKeyboard = false;
+      }
+    });
+    return;
+  }
+
   auto keyboard = makeUniqueNoThrow<KeyboardEntryActivity>(renderer, mappedInput, tr(STR_RADIO_SEARCH), searchQuery,
                                                            kMaxQueryLength, InputType::Text);
   if (!keyboard) {
@@ -213,46 +401,69 @@ void MultimediaActivity::startSearch() {
       return;
     }
     searchQuery = text;
-    radioLoaded = false;
+    radioMode = RadioMode::Search;
+    radioPane = RadioPane::Stations;
+    stationIndex = 0;
     stationCount = 0;
+    radioLoaded = false;
+    radioFailed = false;
     radioPendingFetch = true;
     requestUpdate();
   });
 }
 
-void MultimediaActivity::clearSearch() {
-  searchQuery.clear();
-  radioLoaded = false;
-  stationCount = 0;
-  rowIndex = 0;
-  radioPendingFetch = true;
-  requestUpdate();
-}
-
 void MultimediaActivity::enterTab() {
   tab = tabCursor == 0 ? Tab::Local : Tab::Radio;
   focus = Focus::List;
-  requestUpdate();
-  if (tab == Tab::Radio && !radioLoaded && !radioLoading && !radioPendingFetch) {
-    // First visit: ask for Wi-Fi (or use the live link) then fill the list.
-    ensureWifiAndLoadRadio();
+  if (tab == Tab::Radio) {
+    radioPane = RadioPane::Menu;
+    menuIndex = 0;
   }
+  requestUpdate();
 }
 
 void MultimediaActivity::moveRow(int delta) {
+  if (tab == Tab::Local) {
+    const int rows = static_cast<int>(tracks.size());
+    if (rows <= 0) {
+      return;
+    }
+    trackIndex =
+        delta > 0 ? ButtonNavigator::nextIndex(trackIndex, rows) : ButtonNavigator::previousIndex(trackIndex, rows);
+    return;
+  }
+
+  if (radioPane == RadioPane::Menu) {
+    menuIndex = delta > 0 ? ButtonNavigator::nextIndex(menuIndex, kRadioMenuRows)
+                          : ButtonNavigator::previousIndex(menuIndex, kRadioMenuRows);
+    return;
+  }
+
   const int rows = rowCount();
   if (rows <= 0) {
     return;
   }
-  if (tab == Tab::Local) {
-    trackIndex =
-        delta > 0 ? ButtonNavigator::nextIndex(trackIndex, rows) : ButtonNavigator::previousIndex(trackIndex, rows);
-  } else {
-    rowIndex = delta > 0 ? ButtonNavigator::nextIndex(rowIndex, rows) : ButtonNavigator::previousIndex(rowIndex, rows);
-  }
+  // Move the visible row (the rescan action plus the stations), then map it
+  // back to the station index; -1 still means the rescan row.
+  int row = canRescan() ? stationIndex + 1 : stationIndex;
+  row = delta > 0 ? ButtonNavigator::nextIndex(row, rows) : ButtonNavigator::previousIndex(row, rows);
+  stationIndex = canRescan() ? row - 1 : row;
 }
 
 void MultimediaActivity::loop() {
+  // The Wi-Fi page has popped; its result handler cannot push the keyboard
+  // itself, so open it here on the next loop iteration.
+  if (searchPendingKeyboard) {
+    searchPendingKeyboard = false;
+    startSearch();
+    return;
+  }
+  if (rescanPending) {
+    rescanPending = false;
+    rescanStations();
+    return;
+  }
+
   if (radioPendingFetch && !radioLoading) {
     radioPendingFetch = false;
     if (WiFi.isConnected()) {
@@ -280,31 +491,27 @@ void MultimediaActivity::loop() {
       return;
     }
     if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
-      finish();
+      onGoHome(HomeMenuItem::MULTIMEDIA);
     }
     return;
   }
 
-  // List focus: Back steps up to the tab bar instead of leaving the screen.
+  // List focus: Back steps up one level instead of leaving the screen. From a
+  // station list that is the radio hub, from the hub it is the tab bar.
   if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
-    focus = Focus::Tabs;
-    tabCursor = tab == Tab::Local ? 0 : 1;
+    if (tab == Tab::Radio && radioPane == RadioPane::Stations) {
+      radioPane = RadioPane::Menu;
+      favoriteHoldHandled = false;
+    } else {
+      focus = Focus::Tabs;
+      tabCursor = tab == Tab::Local ? 0 : 1;
+    }
     requestUpdate();
     return;
   }
 
-  // Left/Right step exactly one row; Up/Down go through the navigator so holding
-  // the key keeps scrolling.
-  if (mappedInput.wasReleased(MappedInputManager::Button::Left)) {
-    moveRow(-1);
-    requestUpdate();
-    return;
-  }
-  if (mappedInput.wasReleased(MappedInputManager::Button::Right)) {
-    moveRow(+1);
-    requestUpdate();
-    return;
-  }
+  // Left/Right are handled by the navigator together with Up/Down. Handling them
+  // here as well moved every row twice per press.
   if (rowCount() > 0) {
     buttonNavigator.onNext([this] {
       moveRow(+1);
@@ -316,19 +523,40 @@ void MultimediaActivity::loop() {
     });
   }
 
+  // Long-press Confirm toggles the highlighted station in 收藏电台; a short
+  // press plays it. The rescan row (-1) only reacts to a short press.
+  if (tab == Tab::Radio && radioPane == RadioPane::Stations && rowCount() > 0) {
+    // Measure the Confirm press itself: getHeldTime() starts at the first key
+    // of the sequence, so a direction still held when Confirm goes down would
+    // otherwise look like a long press immediately.
+    if (mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
+      confirmPressMs = millis();
+    }
+    if (stationIndex >= 0 && mappedInput.isPressed(MappedInputManager::Button::Confirm) && confirmPressMs != 0 &&
+        millis() - confirmPressMs >= kFavoriteHoldMs && !favoriteHoldHandled) {
+      favoriteHoldHandled = true;
+      toggleFavorite();
+    }
+    if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
+      const bool wasFavoriteHold = favoriteHoldHandled;
+      favoriteHoldHandled = false;
+      confirmPressMs = 0;
+      if (!wasFavoriteHold) {
+        if (stationIndex < 0) {
+          rescanStations();
+        } else {
+          openStation();
+        }
+      }
+      return;
+    }
+  }
+
   if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
     if (tab == Tab::Local) {
       openTrack();
-    } else if (rowIndex == 0) {
-      if (searchQuery.empty()) {
-        startSearch();
-      } else {
-        clearSearch();
-      }
-    } else if (rowIndex == 1) {
-      toggleRadioRegion();
-    } else {
-      openStation();
+    } else if (radioPane == RadioPane::Menu) {
+      openRadioMenuRow();
     }
   }
 }
@@ -340,8 +568,31 @@ void MultimediaActivity::render(RenderLock&&) {
   const auto pageWidth = renderer.getScreenWidth();
   const auto pageHeight = renderer.getScreenHeight();
 
-  GUI.drawHeader(renderer, Rect{0, metrics.topPadding, pageWidth, metrics.headerHeight}, tr(STR_MULTIMEDIA),
-                 searchQuery.empty() ? nullptr : searchQuery.c_str());
+  const char* headerTitle = tr(STR_MULTIMEDIA);
+  const char* headerSubtitle = nullptr;
+  if (tab == Tab::Radio) {
+    headerTitle = tr(STR_RADIO);
+    if (focus == Focus::List && radioPane == RadioPane::Stations) {
+      switch (radioMode) {
+        case RadioMode::Favorites:
+          headerTitle = tr(STR_RADIO_FAVORITES);
+          break;
+        case RadioMode::Chinese:
+          headerTitle = tr(STR_RADIO_CN);
+          break;
+        case RadioMode::Worldwide:
+          headerTitle = tr(STR_RADIO_WORLD);
+          break;
+        case RadioMode::Search:
+          headerTitle = tr(STR_RADIO_SEARCH);
+          break;
+        default:
+          break;
+      }
+      headerSubtitle = tr(STR_RADIO_FAVORITE_HINT);
+    }
+  }
+  GUI.drawHeader(renderer, Rect{0, metrics.topPadding, pageWidth, metrics.headerHeight}, headerTitle, headerSubtitle);
 
   const int tabTop = metrics.topPadding + metrics.headerHeight;
   // Mark the tab under the cursor while the tab bar has focus, so the two levels
@@ -353,7 +604,7 @@ void MultimediaActivity::render(RenderLock&&) {
 
   const int contentTop = tabTop + metrics.tabBarHeight + metrics.verticalSpacing;
   const int contentHeight = pageHeight - contentTop - metrics.buttonHintsHeight - metrics.verticalSpacing * 2;
-  const int selection = focus == Focus::List ? (tab == Tab::Local ? trackIndex : rowIndex) : -1;
+  const int selection = listSelection();
 
   if (tab == Tab::Local) {
     const int count = static_cast<int>(tracks.size());
@@ -374,35 +625,52 @@ void MultimediaActivity::render(RenderLock&&) {
           renderer, Rect{0, contentTop, pageWidth, contentHeight}, count, selection,
           [this](int index) { return stemOf(tracks[index]); }, nullptr, [](int) { return UIIcon::Media; });
     }
+  } else if (radioPane == RadioPane::Menu) {
+    GUI.drawList(
+        renderer, Rect{0, contentTop, pageWidth, contentHeight}, kRadioMenuRows, selection,
+        [](int index) {
+          switch (index) {
+            case 0:
+              return std::string(tr(STR_RADIO_FAVORITES));
+            case 1:
+              return std::string(tr(STR_RADIO_CN));
+            case 2:
+              return std::string(tr(STR_RADIO_WORLD));
+            default:
+              return std::string(tr(STR_RADIO_SEARCH));
+          }
+        },
+        [this](int index) { return index == 0 ? std::to_string(favoriteCount) : std::string(); },
+        [](int) { return UIIcon::Media; });
   } else if (radioLoading) {
-    GUI.drawPopup(renderer, tr(STR_RADIO_LOADING));
+    char message[64];
+    if (scanTotal > 0) {
+      snprintf(message, sizeof(message), tr(STR_RADIO_SCAN), scanDone, scanTotal);
+    } else {
+      snprintf(message, sizeof(message), "%s", tr(STR_RADIO_LOADING));
+    }
+    const Rect popup = GUI.drawPopup(renderer, message, scanTotal > 0);
+    if (scanTotal > 0) {
+      GUI.fillPopupProgress(renderer, popup, scanDone * 100 / scanTotal);
+    }
   } else if (radioFailed) {
     renderer.drawCenteredText(UI_10_FONT_ID, contentTop + contentHeight / 2 - 12, tr(STR_RADIO_FAILED));
     renderer.drawCenteredText(SMALL_FONT_ID, contentTop + contentHeight / 2 + 14, tr(STR_RADIO_NEED_WIFI));
   } else {
+    // The rescan action occupies row 0 in the auto-scanned region lists; every
+    // other row maps to a station by subtracting that offset.
+    const int stationOffset = canRescan() ? 1 : 0;
     GUI.drawList(
         renderer, Rect{0, contentTop, pageWidth, contentHeight}, rowCount(), selection,
-        [this](int index) {
-          if (index == 0) {
-            return std::string(searchQuery.empty() ? tr(STR_RADIO_SEARCH) : tr(STR_RADIO_CLEAR_SEARCH));
+        [this, stationOffset](int index) {
+          if (stationOffset == 1 && index == 0) {
+            return std::string(tr(STR_RADIO_RESCAN));
           }
-          if (index == 1) {
-            return std::string(tr(STR_RADIO_REGION));
-          }
-          return std::string(stations[index - kRadioFixedRows].name);
+          return std::string(currentStations()[index - stationOffset].name);
         },
-        nullptr, [](int) { return UIIcon::Media; },
-        [this](int index) {
-          if (index == 0) {
-            return searchQuery;
-          }
-          if (index == 1) {
-            return std::string(radioWorldwide ? tr(STR_RADIO_WORLD) : tr(STR_RADIO_CN));
-          }
-          return std::string();
-        });
-    if (stationCount == 0) {
-      const char* empty = searchQuery.empty() ? tr(STR_RADIO_EMPTY) : tr(STR_RADIO_SEARCH_EMPTY);
+        nullptr, [](int) { return UIIcon::Media; });
+    if (currentStationCount() == 0) {
+      const char* empty = radioMode == RadioMode::Favorites ? tr(STR_RADIO_FAVORITES_EMPTY) : tr(STR_RADIO_SCAN_EMPTY);
       renderer.drawCenteredText(SMALL_FONT_ID, contentTop + contentHeight - 30, empty);
     }
   }

@@ -182,7 +182,7 @@ void MarketActivity::loop() {
       period = 0;
       queueLoad();
     } else {
-      finish();
+      onGoHome(HomeMenuItem::MARKETS);
     }
     return;
   }

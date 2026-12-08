@@ -82,7 +82,7 @@ void PigeonDeviceListActivity::loop() {
       requestUpdate();
       return;
     }
-    if (mappedInput.wasReleased(MappedInputManager::Button::Back)) finish();
+    if (mappedInput.wasReleased(MappedInputManager::Button::Back)) onGoHome(HomeMenuItem::PIGEON);
     return;
   }
 
@@ -116,7 +116,7 @@ void PigeonDeviceListActivity::loop() {
     return;
   }
   if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
-    finish();
+    onGoHome(HomeMenuItem::PIGEON);
   }
 }
 

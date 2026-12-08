@@ -297,7 +297,7 @@ void CalendarActivity::loop() {
 
   using Button = MappedInputManager::Button;
   if (mappedInput.wasReleased(Button::Back)) {
-    finish();
+    onGoHome(HomeMenuItem::CALENDAR);
     return;
   }
 

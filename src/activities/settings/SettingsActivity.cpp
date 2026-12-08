@@ -379,11 +379,12 @@ void SettingsActivity::openSleepTimeoutPicker() {
 }
 
 void SettingsActivity::openVolumePicker() {
-  // Same picker design as the sleep timeout: big value + level bar, Left/Right
-  // and Up/Down both step by 10 so the value stays on the 0-100 tens grid.
+  // Same picker design as the sleep timeout: big value + level bar. Both axes
+  // step by 5, matching the player's volume keys so 0-100 is reachable in the
+  // same increments everywhere.
   startActivityForResult(std::make_unique<IntervalSelectionActivity>(
                              renderer, mappedInput, "VolumeInterval", StrId::STR_VOLUME, StrId::STR_VOLUME_STEP_HINT,
-                             SETTINGS.volume, 0, 100, 10, 10, StrId::STR_VOLUME_VALUE_FORMAT, false, true),
+                             SETTINGS.volume, 0, 100, 5, 5, StrId::STR_VOLUME_VALUE_FORMAT, false, true),
                          [this](const ActivityResult& result) {
                            if (!result.isCancelled) {
                              SETTINGS.volume = static_cast<uint8_t>(std::get<IntervalResult>(result.data).value);

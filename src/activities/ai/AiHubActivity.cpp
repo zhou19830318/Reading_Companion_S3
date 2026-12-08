@@ -50,7 +50,9 @@ void AiHubActivity::loop() {
   }
 
   if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
-    finish();  // hub replaced home, so this lands on the home screen
+    // Return to the AI tile, not the preview card. finish() would pop into a
+    // fresh HomeActivity with no initial tile and land on selector 0.
+    onGoHome(HomeMenuItem::VOICE);
     return;
   }
 }
