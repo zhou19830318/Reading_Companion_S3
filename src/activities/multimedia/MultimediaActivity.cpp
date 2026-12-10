@@ -166,6 +166,24 @@ void MultimediaActivity::openStation() {
   if (stationIndex < 0 || stationIndex >= count) {
     return;
   }
+  // A stream needs the radio up before the player task runs: without Wi-Fi the
+  // first socket/DNS call asserts inside lwIP (tcpip core lock is NULL). The
+  // favourites list lives on SD and is reachable offline, so ask for the link
+  // here and play once it is up; a cancelled connection stays on the list.
+  if (!WiFi.isConnected()) {
+    auto wifi = makeUniqueNoThrow<WifiSelectionActivity>(renderer, mappedInput);
+    if (!wifi) {
+      LOG_ERR("MM", "OOM: Wi-Fi selection");
+      return;
+    }
+    stationPendingPlay = true;
+    startActivityForResult(std::move(wifi), [this](const ActivityResult& result) {
+      if (result.isCancelled || !WiFi.isConnected()) {
+        stationPendingPlay = false;
+      }
+    });
+    return;
+  }
   const Radio::Station* list = currentStations();
   std::vector<MediaItem> playlist;
   playlist.reserve(static_cast<size_t>(count));
@@ -461,6 +479,16 @@ void MultimediaActivity::loop() {
   if (rescanPending) {
     rescanPending = false;
     rescanStations();
+    return;
+  }
+  // Wi-Fi picker from openStation() has popped: start the player now that the
+  // radio is up. Pushing an activity from a result handler is not allowed, so
+  // the request is carried over to this loop iteration.
+  if (stationPendingPlay) {
+    stationPendingPlay = false;
+    if (WiFi.isConnected()) {
+      openStation();
+    }
     return;
   }
 

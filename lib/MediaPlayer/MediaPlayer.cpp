@@ -7,6 +7,7 @@
 #include <HalStorage.h>
 #include <Logging.h>
 #include <NetBootstrap.h>
+#include <WiFi.h>
 #include <WifiIdleManager.h>
 #include <esp_crt_bundle.h>
 #include <esp_heap_caps.h>
@@ -98,6 +99,17 @@ constexpr int kStreamTimeoutMs = 10000;
 constexpr int kMaxRedirects = 5;
 
 esp_http_client_handle_t openStream(char* url, size_t urlSize) {
+  // Never touch lwIP with the radio down. If Wi-Fi was never brought up this
+  // boot, tcpip_init() has not run and its core lock is NULL; the DNS lookup
+  // inside esp_http_client_open() then lands in sys_mutex_lock and asserts
+  // (xQueueSemaphoreTake(NULL), observed as an instant reboot when a favourite
+  // station was played offline). The favourites list is read from SD and is
+  // reachable without a link, so this is a normal state, not a corner case.
+  if (!WiFi.isConnected()) {
+    LOG_ERR("MP3", "stream needs Wi-Fi");
+    return nullptr;
+  }
+
   // PSRAM-first mbedTLS allocator, same as every other TLS client on this board:
   // the handshake needs two ~16.5 KB buffers, and Wi-Fi leaves the internal heap
   // with only one large block (measured ~49 KB) once TLS is up.

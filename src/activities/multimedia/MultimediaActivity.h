@@ -96,6 +96,10 @@ class MultimediaActivity final : public Activity {
   // Likewise for 重新扫描: connect first, then start the scan without clearing
   // the current list; a cancelled connection leaves that list untouched.
   bool rescanPending = false;
+  // Likewise for playback: a favourite can be opened from the local list with
+  // the radio off. Connect first (openStream() refuses to run without lwIP),
+  // then start the player from loop() where pushing an activity is safe.
+  bool stationPendingPlay = false;
   // Set by 重新扫描; consumed by the next loadRadio() and cleared after it.
   bool radioIgnoreCache = false;
   // Empty = the default list; otherwise the last keyword.
