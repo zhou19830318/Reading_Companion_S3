@@ -70,3 +70,24 @@ claim the behaviour was verified.
 - Assume good intent and focus on code-level feedback
 
 For community expectations, see [GOVERNANCE.md](../../GOVERNANCE.md).
+
+## Release
+
+Published firmware is built by CI on a version tag; do not upload a hand-made
+binary.
+
+1. Bump `[crosspoint] version` in `platformio.ini` and the version / changelog
+   at the top of `README.md`. Update `USER_GUIDE.md` when behaviour changed.
+2. Commit the release prep, then tag that commit:
+   `git tag -a vX.Y.Z -m "release vX.Y.Z"`.
+3. Push the branch and the tag:
+   `git push origin main && git push origin vX.Y.Z`.
+4. `.github/workflows/release.yml` builds `onepage_s3`, merges the bootloader
+   (`0x0`), partition table (`0x8000`) and app (`0x10000`) into
+   `onepage-s3-firmware-vX.Y.Z.bin`, generates `manifest.json`, and attaches
+   both files to the GitHub Release.
+
+The merged image is written at `0x0` with `--flash-mode dio --flash-size 16MB`;
+a locally built `.pio/build/onepage_s3/firmware.bin` is app-only and goes at
+`0x10000`. See [Install firmware](../../README.md#安装固件) for the Winbond /
+Puya flashing split.

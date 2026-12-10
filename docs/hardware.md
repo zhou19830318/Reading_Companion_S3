@@ -4,7 +4,7 @@
 **只记录能从仓库代码 / 板卡定义 / 真机读取中验证的内容**；无法确认的项标记为
 `UNKNOWN`，不要在改动前凭经验补全。
 
-- 板卡：OnePage V3.1（原理图 `docs/SCH_Sch_OnePage_V3_1_2026-11-11.pdf`）
+- 板卡：OnePage V3.1（ESP32-S3R8）
 - 固件：CrossPoint 的 OnePage 独立移植版，版本见 `platformio.ini` 的
   `[crosspoint] version`
 - 目标环境：`onepage_s3`（默认）；ESP32-C61 旧板仅保留 `onepage` 环境
@@ -23,8 +23,8 @@
 | 帧缓冲 | 48,000 B（800 × 480 ÷ 8），**单缓冲** | `EINK_DISPLAY_SINGLE_BUFFER_MODE=1` |
 | 存储 | Micro SD，SPI 模式（板载为 4-bit SDMMC，SdFat 无 ESP32 SDIO 驱动） | `lib/hal/HalGPIO.h:20-26` |
 
-编译产物（`pio run -e onepage_s3`，2026-12-08 实测）：Flash 6,225,471 B /
-8,323,072 B（74.8%），静态 RAM 142,248 B / 327,680 B（43.4%）。每个应用分区
+编译产物（`pio run -e onepage_s3`，2026-12-10 实测）：Flash 6,229,787 B /
+8,323,072 B（74.8%），静态 RAM 142,440 B / 327,680 B（43.5%）。每个应用分区
 7.94 MiB，本次构建的 OTA 余量约 2.0 MiB（`partitions.csv`）。
 
 ## 2. 引脚映射（OnePage V3.1 / ESP32-S3R8）

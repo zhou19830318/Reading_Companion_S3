@@ -25,7 +25,10 @@ Web/API 契约和贡献流程。
 - [VoiceRelay 服务器搭建与协议](../relay/README.md) — 接口、Provider、设备管理
 - [VoiceRelay 部署手册](../relay/DEPLOY.md) — Ubuntu / Windows 安装、升级、回滚、
   备份与排障
-- [固件烧录](../README.md#安装固件) — Winbond / Puya flash、USB 与 esptool 参数
+- [固件安装](../README.md#安装固件) — Releases 合并镜像、Winbond / Puya flash、
+  USB 与 esptool 参数
+- [发布流程](contributing/development-workflow.md#release) — 版本号、标签与
+  GitHub Actions 构建发布固件
 
 ## 架构与硬件
 
