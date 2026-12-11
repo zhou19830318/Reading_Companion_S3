@@ -4,6 +4,10 @@
 #include <fstream>
 #include <vector>
 
+#ifdef ONEPAGE_C61
+#include <esp_heap_caps.h>
+#endif
+
 // SSD1677 command definitions
 // Initialization and reset
 #define CMD_SOFT_RESET 0x12             // Soft reset
@@ -453,6 +457,19 @@ EInkDisplay::EInkDisplay(int8_t sclk, int8_t mosi, int8_t cs, int8_t dc, int8_t 
     Serial.printf("[%lu]   SCLK=%d, MOSI=%d, CS=%d, DC=%d, RST=%d, BUSY=%d\n", millis(), sclk, mosi, cs, dc, rst, busy);
 }
 
+EInkDisplay::~EInkDisplay() {
+#ifdef ONEPAGE_C61
+  heap_caps_free(frameBuffer0);
+  frameBuffer0 = nullptr;
+  frameBuffer = nullptr;
+#ifndef EINK_DISPLAY_SINGLE_BUFFER_MODE
+  heap_caps_free(frameBuffer1);
+  frameBuffer1 = nullptr;
+  frameBufferActive = nullptr;
+#endif
+#endif
+}
+
 void EInkDisplay::begin() {
   if (Serial) Serial.printf("[%lu] EInkDisplay: begin() called\n", millis());
 
@@ -460,6 +477,30 @@ void EInkDisplay::begin() {
   customLutActive = false;
   inGrayscaleMode = false;
   drawGrayscale = false;
+
+#ifdef ONEPAGE_C61
+  // 48-52 KB from PSRAM instead of .bss: the SPI transfer reads the bytes
+  // through the CPU (spiWriteNL), so the buffer never needs to be DMA-capable.
+  // Fall back to internal heap (then .bss is gone anyway) if PSRAM is absent.
+  auto allocFrameBuffer = [this](uint8_t*& buf) {
+    if (buf != nullptr) return true;
+    buf = static_cast<uint8_t*>(heap_caps_malloc(MAX_BUFFER_SIZE, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (buf == nullptr) {
+      buf = static_cast<uint8_t*>(heap_caps_malloc(MAX_BUFFER_SIZE, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+    }
+    return buf != nullptr;
+  };
+  if (!allocFrameBuffer(frameBuffer0)) {
+    if (Serial) Serial.printf("[%lu] EInkDisplay: FATAL frame buffer allocation failed\n", millis());
+    return;
+  }
+#ifndef EINK_DISPLAY_SINGLE_BUFFER_MODE
+  if (!allocFrameBuffer(frameBuffer1)) {
+    if (Serial) Serial.printf("[%lu] EInkDisplay: FATAL second frame buffer allocation failed\n", millis());
+    return;
+  }
+#endif
+#endif
 
   frameBuffer = frameBuffer0;
 #ifndef EINK_DISPLAY_SINGLE_BUFFER_MODE
@@ -474,10 +515,10 @@ void EInkDisplay::begin() {
   _x3ForcedConditionPassesNext = 0;
   _x3GrayState = {};
 #ifdef EINK_DISPLAY_SINGLE_BUFFER_MODE
-  if (Serial) Serial.printf("[%lu]   Static frame buffer (%lu bytes)\n", millis(), bufferSize);
+  if (Serial) Serial.printf("[%lu]   Frame buffer (%lu bytes)\n", millis(), bufferSize);
 #else
   memset(frameBuffer1, 0xFF, bufferSize);
-  if (Serial) Serial.printf("[%lu]   Static frame buffers (2 x %lu bytes)\n", millis(), bufferSize);
+  if (Serial) Serial.printf("[%lu]   Frame buffers (2 x %lu bytes)\n", millis(), bufferSize);
 #endif
 
   if (Serial) Serial.printf("[%lu]   Initializing e-ink display driver...\n", millis());

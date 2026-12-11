@@ -9,6 +9,7 @@
 #include <cstring>
 
 #include "AiSyncActivity.h"
+#include "BoardFeatures.h"
 #include "ButtonRemapActivity.h"
 #if defined(ONEPAGE_C61) && defined(CONFIG_BT_ENABLED)
 #include "BlePageTurnerActivity.h"
@@ -215,10 +216,12 @@ void SettingsActivity::toggleCurrentSetting() {
     return;
   }
 
+#if BOARD_HAS_SPEAKER
   if (setting.nameId == StrId::STR_VOLUME) {
     openVolumePicker();
     return;
   }
+#endif
 
 #if defined(ONEPAGE_C61) && defined(CONFIG_BT_ENABLED)
   // BLE page-turner switch: flip on/off, then start/stop BLE. Turning on with no
@@ -378,6 +381,7 @@ void SettingsActivity::openSleepTimeoutPicker() {
       });
 }
 
+#if BOARD_HAS_SPEAKER
 void SettingsActivity::openVolumePicker() {
   // Same picker design as the sleep timeout: big value + level bar. Both axes
   // step by 5, matching the player's volume keys so 0-100 is reachable in the
@@ -393,6 +397,7 @@ void SettingsActivity::openVolumePicker() {
                            requestUpdate();
                          });
 }
+#endif
 
 void SettingsActivity::render(RenderLock&&) {
   renderer.clearScreen();
@@ -448,10 +453,12 @@ void SettingsActivity::render(RenderLock&&) {
               valueText = valueBuffer;
             }
           } else if (setting.nameId == StrId::STR_VOLUME) {
+#if BOARD_HAS_SPEAKER
             char valueBuffer[16];
             snprintf(valueBuffer, sizeof(valueBuffer), tr(STR_VOLUME_VALUE_FORMAT),
                      static_cast<unsigned int>(SETTINGS.*(setting.valuePtr)));
             valueText = valueBuffer;
+#endif
           } else {
             valueText = std::to_string(SETTINGS.*(setting.valuePtr));
           }
@@ -462,8 +469,11 @@ void SettingsActivity::render(RenderLock&&) {
 
   // Draw help text
   const bool opensPicker =
-      selectedSettingIndex > 0 && ((*currentSettings)[selectedSettingIndex - 1].nameId == StrId::STR_TIME_TO_SLEEP ||
-                                   (*currentSettings)[selectedSettingIndex - 1].nameId == StrId::STR_VOLUME);
+      selectedSettingIndex > 0 && ((*currentSettings)[selectedSettingIndex - 1].nameId == StrId::STR_TIME_TO_SLEEP
+#if BOARD_HAS_SPEAKER
+                                   || (*currentSettings)[selectedSettingIndex - 1].nameId == StrId::STR_VOLUME
+#endif
+                                  );
   const auto confirmLabel = (selectedSettingIndex == 0)
                                 ? I18N.get(categoryNames[(selectedCategoryIndex + 1) % categoryCount])
                                 : (opensPicker ? tr(STR_SELECT) : tr(STR_TOGGLE));

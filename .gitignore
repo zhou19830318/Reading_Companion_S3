@@ -53,4 +53,9 @@ dist/
 /docs/donghua.mp4
 /docs/screenshots/summary-e2e/
 /vibe_images/
+# pioarduino materialises each env's `custom_sdkconfig` as sdkconfig.<env> in
+# the project root (auto-generated, "DO NOT EDIT"). The source of truth is
+# platformio.ini; only the hand-maintained defaults are tracked.
+/sdkconfig.*
+!/sdkconfig.defaults
 

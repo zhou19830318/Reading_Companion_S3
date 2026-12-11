@@ -1,5 +1,58 @@
 #include "TtsPlayer.h"
 
+#include "BoardFeatures.h"
+
+#if !BOARD_HAS_SPEAKER
+
+// C61 has no I2S amplifier, so the relay TTS socket must never be dialled.
+// Keep the API linkable for the shared call sites but make every entry point
+// inert: no WebSocket, no TLS, no I2S, no PCM buffer traffic.
+namespace VoiceRelay {
+
+uint8_t (*TtsPlayer::volumeSource_)() = nullptr;
+
+void TtsPlayer::setVolumeSource(uint8_t (*getter)()) { volumeSource_ = getter; }
+
+uint8_t TtsPlayer::gainPercent() { return DEFAULT_GAIN_PERCENT; }
+
+const char* TtsPlayer::resultName(Result result) {
+  switch (result) {
+    case Result::Ok:
+      return "ok";
+    case Result::Config:
+      return "config";
+    case Result::Wifi:
+      return "wifi";
+    case Result::Auth:
+      return "auth";
+    case Result::Unavailable:
+      return "unavailable";
+    case Result::Memory:
+      return "memory";
+  }
+  return "?";
+}
+
+void TtsPlayer::stop() {}
+
+TtsPlayer::Result TtsPlayer::speak(const char* text, const char* lang) {
+  (void)text;
+  (void)lang;
+  return Result::Unavailable;
+}
+
+void TtsPlayer::onEvent(int, uint8_t*, size_t) {}
+void TtsPlayer::handleText(const char*, size_t) {}
+void TtsPlayer::playPcm(const uint8_t*, size_t) {}
+void TtsPlayer::ampOn() {}
+void TtsPlayer::ampOff() {}
+void TtsPlayer::shutdown() {}
+void TtsPlayer::release() {}
+
+}  // namespace VoiceRelay
+
+#else  // BOARD_HAS_SPEAKER
+
 // clang-format off
 // Arduino.h first (WebSockets pulls lwip, which needs the Arduino headers
 // visible before it).
@@ -400,3 +453,5 @@ void TtsPlayer::release() {
 }
 
 }  // namespace VoiceRelay
+
+#endif  // BOARD_HAS_SPEAKER

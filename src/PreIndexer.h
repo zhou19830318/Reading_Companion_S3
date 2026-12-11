@@ -86,7 +86,10 @@ class PreIndexer {
 
   static void taskTrampoline(void* arg);
   void run();
-  void spawn(GfxRenderer& renderer);
+  // Returns false when xTaskCreate() could not get an 8 KB stack (observed on
+  // C61 after the WiFi stack is up: ~5 KB free, ~3 KB largest block). The
+  // caller backs off instead of retrying on every main-loop tick.
+  bool spawn(GfxRenderer& renderer);
   void reapIfDone();
   bool needWork();
   void scanOneDir(const std::string& dirPath, uint8_t depth);
@@ -104,6 +107,9 @@ class PreIndexer {
   bool wedged_ = false;
   // Explicit pause from the debug console; independent of wedged_.
   bool paused_ = false;
+  // Don't retry a failed spawn on every tick while the heap is exhausted.
+  uint32_t spawnRetryAtMs_ = 0;
+  bool spawnFailureLogged_ = false;
 
   // Shared with the worker via atomics.
   std::atomic<bool> cancel_{false};

@@ -1,6 +1,7 @@
 #include "CalendarActivity.h"
 
 #include <Almanac.h>
+#include <BoardFeatures.h>
 #include <CloudConfig.h>
 #include <HalClock.h>
 #include <HalEnvSensor.h>
@@ -580,6 +581,7 @@ void CalendarActivity::drawDayBlock(const Rect& area) const {
   char buf[96];
 
   if (!hasDate_) {
+#if BOARD_HAS_ENV_SENSOR
     if (hasEnv_) {
       snprintf(buf, sizeof(buf), "%s %.1f°C  %u%%", tr(STR_INDOOR), static_cast<double>(envTemp_),
                static_cast<unsigned>(envHumidity_ + 0.5f));
@@ -588,6 +590,7 @@ void CalendarActivity::drawDayBlock(const Rect& area) const {
     }
     renderer.drawText(UI_10_FONT_ID, x, y, buf, true);
     y += lineH10 + 6;
+#endif
     drawWeatherBlock(x, y, width);
     return;
   }
@@ -722,6 +725,7 @@ void CalendarActivity::drawDayBlock(const Rect& area) const {
 
   y += 8;
 
+#if BOARD_HAS_ENV_SENSOR
   if (hasEnv_) {
     snprintf(buf, sizeof(buf), "%s %.1f°C  %u%%", tr(STR_INDOOR), static_cast<double>(envTemp_),
              static_cast<unsigned>(envHumidity_ + 0.5f));
@@ -730,6 +734,7 @@ void CalendarActivity::drawDayBlock(const Rect& area) const {
   }
   renderer.drawText(UI_10_FONT_ID, x, y, buf, true);
   y += lineH10 + 4;
+#endif
 
   drawWeatherBlock(x, y, width);
 }

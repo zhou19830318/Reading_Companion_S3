@@ -16,9 +16,11 @@ struct Rect;
 // the cached forecast).
 //
 // Data sources, in the order they are trusted: the PCF8563/DS3231 RTC for the
-// date, the relay for weather (cached on SD so the screen works offline), and the
-// SHT30 for the room. Nothing here is inferred: with no RTC the page asks for a
-// clock sync instead of inventing a date, and Confirm actually runs that sync.
+// date (boards without one fall back to the SNTP-seeded system clock), the
+// relay for weather (cached on SD so the screen works offline), and the SHT30
+// for the room. Boards without a sensor omit the indoor line entirely. Nothing
+// here is inferred: with no date the page offers a sync instead of inventing
+// one, and Confirm runs it.
 class CalendarActivity final : public Activity {
  public:
   CalendarActivity(GfxRenderer& renderer, MappedInputManager& mappedInput)

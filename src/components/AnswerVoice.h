@@ -1,5 +1,9 @@
 #pragma once
 
+#include <BoardFeatures.h>
+
+#if BOARD_HAS_SPEAKER
+
 #include <TtsPlayer.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
@@ -51,3 +55,17 @@ class AnswerVoice {
   std::atomic<bool> cancelled_{false};
   bool held_ = false;
 };
+
+#else  // !BOARD_HAS_SPEAKER (C61: microphone only, no spoken output)
+
+// Keep the call sites source-compatible while compiling out the TTS task,
+// player and radio hold entirely.
+class AnswerVoice {
+ public:
+  void start(const char*, const char* = nullptr, const char* = nullptr, const char* = nullptr) {}
+  void stop() {}
+  void tick() {}
+  bool busy() const { return false; }
+};
+
+#endif  // BOARD_HAS_SPEAKER

@@ -1,9 +1,13 @@
 #pragma once
 
+#include <BoardFeatures.h>
 #include <CrossPointSettings.h>
 #include <GfxRenderer.h>
-#include <HalTiltGesture.h>
 #include <Logging.h>
+
+#if BOARD_HAS_TILT
+#include <HalTiltGesture.h>
+#endif
 
 #include "MappedInputManager.h"
 
@@ -41,12 +45,19 @@ struct PageTurnResult {
 
 inline PageTurnResult detectPageTurn(const MappedInputManager& input, bool allowTilt = true) {
   const bool usePress = SETTINGS.longPressButtonBehavior == SETTINGS.OFF;
+#if BOARD_HAS_TILT
   // Consume the gesture flags even when suppressed: a tilt swallowed during
   // read-aloud must not fire as a page turn the moment the mode ends.
   const bool tiltNextRaw = TILT.wasTiltedForward();
   const bool tiltPrevRaw = TILT.wasTiltedBack();
   const bool tiltNext = allowTilt && SETTINGS.tiltPageTurn && tiltNextRaw;
   const bool tiltPrev = allowTilt && SETTINGS.tiltPageTurn && tiltPrevRaw;
+#else
+  // C61 has no motion sensor: the tilt path is compiled out, not just muted.
+  (void)allowTilt;
+  constexpr bool tiltNext = false;
+  constexpr bool tiltPrev = false;
+#endif
   const bool swapFront = input.isNavDirectionSwapped();
   const auto prevButton = swapFront ? MappedInputManager::Button::Right : MappedInputManager::Button::Left;
   const auto nextButton = swapFront ? MappedInputManager::Button::Left : MappedInputManager::Button::Right;

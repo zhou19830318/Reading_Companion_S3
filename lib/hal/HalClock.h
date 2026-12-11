@@ -41,31 +41,37 @@ class HalClock {
   // Call after gpio.begin() and powerManager.begin() (I2C already initialised)
   void begin();
 
-  // True if an RTC (DS3231 on X3, PCF8563 on OnePage V3.1) is present
+  // True if a physical RTC (DS3231 on X3, PCF8563 on OnePage V3.1) is present.
+  // Boards without one can still return time: see the system-clock fallback in
+  // getDateTime()/getTime() below.
   bool isAvailable() const { return _available; }
 
-  // Get current hour (0-23) and minute (0-59).
-  // Returns false if RTC is not available.
+  // Get current hour (0-23) and minute (0-59) in UTC.
+  // Returns false when the clock is unset (no RTC and no SNTP sync yet, or the
+  // RTC lost power).
   bool getTime(uint8_t& hour, uint8_t& minute) const;
 
   // Read year/month/day. Returns false (and leaves the outputs untouched) when
-  // the date cannot be trusted: no RTC, or PCF8563 VL set after a power loss.
+  // the date cannot be trusted: no RTC/system time, or PCF8563 VL set after a
+  // power loss.
   bool getDate(uint16_t& year, uint8_t& month, uint8_t& day, uint8_t& weekday) const;
 
   // Date + time in one read. Cheaper than getTime() + getDate(): both share the
-  // same I2C transaction on the PCF8563.
+  // same I2C transaction on the PCF8563. Boards without an RTC read the
+  // SNTP-seeded system clock instead (RAM-only, lost on power-off).
   DateTime getDateTime() const;
 
   // Format time into a caller-provided buffer.
   // 24h mode produces "HH:MM" (needs >=6 bytes); 12h mode produces "H:MM AM"/"HH:MM PM" (needs >=9 bytes).
   // utcOffsetQuarterHoursBiased: biased quarter-hour offset (48 = UTC+0, 0 = UTC-12, 104 = UTC+14).
   // use12Hour: when true, format as 12-hour clock with AM/PM suffix.
-  // Returns false if RTC is not available.
+  // Returns false when the clock is unset; uses the same system-clock fallback
+  // as getTime() on boards without an RTC.
   bool formatTime(char* buf, size_t bufSize, uint8_t utcOffsetQuarterHoursBiased = 48, bool use12Hour = false) const;
 
-  // Sync the DS3231 RTC from an NTP server. Requires WiFi to be connected.
-  // Blocks for up to ~5s while waiting for SNTP response.
-  // Returns true if the RTC was successfully updated.
+  // Sync the RTC (or, on boards without one, the SNTP-seeded system clock) from
+  // an NTP server. Requires WiFi to be connected. Blocks for up to ~5s while
+  // waiting for the SNTP response. Returns true if the clock was updated.
   //
   // Debouncing (skip if already synced once) is enforced by the caller, not here,
   // so the HAL stays free of any app-layer settings dependency.

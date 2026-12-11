@@ -5,11 +5,12 @@
 
 #include <cmath>
 
+#include "BoardFeatures.h"
 #include "HalGPIO.h"
 
 HalAccelSensor HalAccelSensor::instance;
 
-#if defined(ONEPAGE_S3)
+#if BOARD_HAS_ACCEL
 
 namespace {
 constexpr uint8_t REG_RANGE = 0x0F;
@@ -119,7 +120,7 @@ void HalAccelSensor::deepSleep() {
   }
 }
 
-#else  // !ONEPAGE_S3
+#else  // !BOARD_HAS_ACCEL (C61: no MSA311 fitted)
 
 bool HalAccelSensor::begin() {
   available = false;
@@ -130,4 +131,4 @@ bool HalAccelSensor::read(float&, float&, float&) { return false; }
 
 void HalAccelSensor::deepSleep() {}
 
-#endif  // ONEPAGE_S3
+#endif  // BOARD_HAS_ACCEL

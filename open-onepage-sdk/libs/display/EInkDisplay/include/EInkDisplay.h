@@ -7,8 +7,8 @@ class EInkDisplay {
   // Constructor with pin configuration
   EInkDisplay(int8_t sclk, int8_t mosi, int8_t cs, int8_t dc, int8_t rst, int8_t busy);
 
-  // Destructor
-  ~EInkDisplay() = default;
+  // Destructor (frees the PSRAM frame buffers on the C61 build)
+  ~EInkDisplay();
 
   // Refresh modes (guarded to avoid redefinition in test builds)
   enum RefreshMode {
@@ -158,11 +158,24 @@ class EInkDisplay {
   uint8_t _x3InitialFullSyncsRemaining = 0;
   bool _x3ForceFullSyncNext = false;
   uint8_t _x3ForcedConditionPassesNext = 0;
-  // Frame buffer (statically allocated)
+  // Frame buffer. On the C61 (320 KB SRAM) these 48-52 KB are the single
+  // largest internal-RAM consumer: keeping them in .bss leaves too little
+  // heap for the WiFi driver ("create wifi task: failed to create task").
+  // They live in PSRAM instead. Safe because every pixel path writes/reads
+  // them from the CPU and the EPD transfer is spiWriteNL() (polled, no DMA).
+#ifdef ONEPAGE_C61
+  uint8_t* frameBuffer0 = nullptr;
+  uint8_t* frameBuffer;
+#else
   uint8_t frameBuffer0[MAX_BUFFER_SIZE];
   uint8_t* frameBuffer;
+#endif
 #ifndef EINK_DISPLAY_SINGLE_BUFFER_MODE
+#ifdef ONEPAGE_C61
+  uint8_t* frameBuffer1 = nullptr;
+#else
   uint8_t frameBuffer1[MAX_BUFFER_SIZE];
+#endif
   uint8_t* frameBufferActive;
 #endif
 

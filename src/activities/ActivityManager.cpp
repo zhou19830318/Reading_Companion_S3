@@ -1,5 +1,6 @@
 #include "ActivityManager.h"
 
+#include <BoardFeatures.h>
 #include <FontCacheManager.h>
 #include <HalPowerManager.h>
 #include <Logging.h>
@@ -11,7 +12,9 @@
 #include "OpdsServerStore.h"
 #include "PreIndexer.h"
 #include "ai/AiHubActivity.h"
+#if BOARD_HAS_MEETING
 #include "ai/MeetingActivity.h"
+#endif
 #include "boot_sleep/BootActivity.h"
 #include "boot_sleep/SleepActivity.h"
 #include "browser/OpdsBookBrowserActivity.h"
@@ -343,15 +346,29 @@ size_t ActivityManager::injectVoiceAudioChunk(const int16_t* pcm, size_t samples
 bool ActivityManager::injectVoiceAudioEnd() { return VoiceActivity::injectAudioEnd(); }
 
 bool ActivityManager::injectAudioBegin() {
+#if BOARD_HAS_MEETING
   return VoiceActivity::injectAudioBegin() || MeetingActivity::injectAudioBegin();
+#else
+  return VoiceActivity::injectAudioBegin();
+#endif
 }
 
 size_t ActivityManager::injectAudioChunk(const int16_t* pcm, size_t samples) {
   const size_t accepted = VoiceActivity::injectAudioChunk(pcm, samples);
+#if BOARD_HAS_MEETING
   return accepted > 0 ? accepted : MeetingActivity::injectAudioChunk(pcm, samples);
+#else
+  return accepted;
+#endif
 }
 
-bool ActivityManager::injectAudioEnd() { return VoiceActivity::injectAudioEnd() || MeetingActivity::injectAudioEnd(); }
+bool ActivityManager::injectAudioEnd() {
+#if BOARD_HAS_MEETING
+  return VoiceActivity::injectAudioEnd() || MeetingActivity::injectAudioEnd();
+#else
+  return VoiceActivity::injectAudioEnd();
+#endif
+}
 
 void ActivityManager::goToSleep(bool fromTimeout) {
   replaceActivity(std::make_unique<SleepActivity>(renderer, mappedInput, fromTimeout));

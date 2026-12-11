@@ -6,6 +6,7 @@
 
 #include <cstdio>
 
+#include "BoardFeatures.h"
 #include "MappedInputManager.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
@@ -44,7 +45,9 @@ std::vector<EpubReaderMenuActivity::MenuItem> EpubReaderMenuActivity::buildMenuI
   items.push_back({MenuAction::ASK_AI, StrId::STR_ASK_AI});
   items.push_back({MenuAction::CHAPTER_SUMMARY, StrId::STR_CHAPTER_SUMMARY});
   items.push_back({MenuAction::BOOK_INTRO, StrId::STR_BOOK_INTRO});
+#if BOARD_HAS_SPEAKER
   items.push_back({MenuAction::READ_ALOUD, StrId::STR_READ_ALOUD});
+#endif
   if (hasVoiceNote) {
     items.push_back({MenuAction::VOICE_NOTE, StrId::STR_VOICE_BOOKMARK});
   }

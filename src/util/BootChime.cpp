@@ -1,5 +1,9 @@
 #include "BootChime.h"
 
+#include <BoardFeatures.h>
+
+#if BOARD_HAS_SPEAKER
+
 #include <HalAudio.h>
 #include <HalPowerManager.h>
 #include <Logging.h>
@@ -116,3 +120,14 @@ void startIfEnabled() {
 }
 
 }  // namespace BootChime
+
+#else  // !BOARD_HAS_SPEAKER (C61: no I2S amplifier)
+
+namespace BootChime {
+
+void stop() {}
+void startIfEnabled() {}
+
+}  // namespace BootChime
+
+#endif  // BOARD_HAS_SPEAKER

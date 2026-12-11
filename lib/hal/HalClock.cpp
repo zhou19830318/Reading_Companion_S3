@@ -1,14 +1,26 @@
 #include "HalClock.h"
 
 #include <Logging.h>
+
+#include "BoardFeatures.h"
+
+#if !BOARD_HAS_RTC
+#include <NetBootstrap.h>
+#include <time.h>
+#endif
+
+#if BOARD_HAS_RTC
 #include <WiFi.h>
 #include <esp_sntp.h>
 #include <sys/time.h>
 #include <time.h>
 
 #include <cassert>
+#endif
 
 HalClock halClock;  // Singleton instance
+
+#if BOARD_HAS_RTC
 
 // DS3231 register layout (BCD encoded):
 //   0x00: Seconds  (bits 6-4 = tens, bits 3-0 = ones)
@@ -255,33 +267,6 @@ bool HalClock::getTime(uint8_t& hour, uint8_t& minute) const {
   return true;
 }
 
-bool HalClock::formatTime(char* buf, size_t bufSize, uint8_t utcOffsetQuarterHoursBiased, bool use12Hour) const {
-  if (bufSize < (use12Hour ? 9u : 6u)) return false;
-  uint8_t h, m;
-  if (!getTime(h, m)) return false;
-
-  // Apply UTC offset: convert biased value to signed quarter-hours.
-  // Clamp against corrupted persisted values so display time can't drift outside [-12:00, +14:00].
-  if (utcOffsetQuarterHoursBiased > 104) utcOffsetQuarterHoursBiased = 104;
-  int offsetQuarterHours = static_cast<int>(utcOffsetQuarterHoursBiased) - 48;
-  int totalMinutes = static_cast<int>(h) * 60 + static_cast<int>(m) + offsetQuarterHours * 15;
-
-  // Wrap around 24 hours
-  totalMinutes = ((totalMinutes % 1440) + 1440) % 1440;
-
-  const int hour24 = totalMinutes / 60;
-  const int min = totalMinutes % 60;
-  if (use12Hour) {
-    const bool pm = hour24 >= 12;
-    int hour12 = hour24 % 12;
-    if (hour12 == 0) hour12 = 12;
-    snprintf(buf, bufSize, "%d:%02d %s", hour12, min, pm ? "PM" : "AM");
-  } else {
-    snprintf(buf, bufSize, "%02d:%02d", hour24, min);
-  }
-  return true;
-}
-
 bool HalClock::setDateTime(uint16_t year, uint8_t month, uint8_t day, uint8_t hour, uint8_t minute, uint8_t second) {
   if (!_available || hour > 23 || minute > 59 || second > 59) return false;
   if (month < 1 || month > 12 || day < 1 || day > daysInMonth(year, month)) {
@@ -413,4 +398,97 @@ bool HalClock::syncFromNTP() {
 
   LOG_ERR("CLK", "NTP sync timed out");
   return false;
+}
+
+#else  // !BOARD_HAS_RTC (ESP32-C61: no RTC fitted)
+
+void HalClock::begin() {
+  // isAvailable() stays false: it means "an RTC is fitted" and gates the clock
+  // settings. The calendar still gets a date once SNTP sets the system clock.
+  _available = false;
+  LOG_INF("CLK", "RTC not fitted; time comes from SNTP when Wi-Fi is up");
+}
+
+HalClock::DateTime HalClock::getDateTime() const {
+  // No RTC: fall back to the system clock, which NetBootstrap::ensureSystemTime()
+  // seeds over Wi-Fi. Like the RTC path this returns UTC; the caller applies
+  // SETTINGS.clockUtcOffsetQ. RAM-only, so a power cycle starts at the epoch
+  // until the next sync.
+  DateTime dt;
+  const time_t now = time(nullptr);
+  constexpr time_t MIN_VALID_EPOCH = 1600000000;  // 2020-09-13, same floor as NetBootstrap
+  if (now < MIN_VALID_EPOCH) return dt;
+
+  tm utc = {};
+  gmtime_r(&now, &utc);
+  dt.year = static_cast<uint16_t>(utc.tm_year + 1900);
+  dt.month = static_cast<uint8_t>(utc.tm_mon + 1);
+  dt.day = static_cast<uint8_t>(utc.tm_mday);
+  dt.hour = static_cast<uint8_t>(utc.tm_hour);
+  dt.minute = static_cast<uint8_t>(utc.tm_min);
+  dt.second = static_cast<uint8_t>(utc.tm_sec);
+  dt.weekday = static_cast<uint8_t>(utc.tm_wday);  // 0 = Sunday
+  dt.valid = true;
+  return dt;
+}
+
+bool HalClock::getDate(uint16_t& year, uint8_t& month, uint8_t& day, uint8_t& weekday) const {
+  const DateTime dt = getDateTime();
+  if (!dt.valid) return false;
+  year = dt.year;
+  month = dt.month;
+  day = dt.day;
+  weekday = dt.weekday;
+  return true;
+}
+
+bool HalClock::getTime(uint8_t& hour, uint8_t& minute) const {
+  const DateTime dt = getDateTime();
+  if (!dt.valid) return false;
+  hour = dt.hour;
+  minute = dt.minute;
+  return true;
+}
+
+bool HalClock::syncFromNTP() {
+  // Nothing to write back to an RTC, but SNTP still sets the system clock,
+  // which is what the calendar reads on this board.
+  return NetBootstrap::ensureSystemTime();
+}
+
+bool HalClock::setDateTime(uint16_t, uint8_t, uint8_t, uint8_t, uint8_t, uint8_t) { return false; }
+
+bool HalClock::seedSystemTimeFromRTC() { return false; }
+
+bool HalClock::writeDateTimeToRTC(uint16_t, uint8_t, uint8_t, uint8_t, uint8_t, uint8_t) { return false; }
+
+#endif  // BOARD_HAS_RTC
+
+// Shared by both clock sources: RTC-backed boards read the RTC via getTime(),
+// the C61 reads the SNTP-seeded system clock through the same call.
+bool HalClock::formatTime(char* buf, size_t bufSize, uint8_t utcOffsetQuarterHoursBiased, bool use12Hour) const {
+  if (bufSize < (use12Hour ? 9u : 6u)) return false;
+  uint8_t h, m;
+  if (!getTime(h, m)) return false;
+
+  // Apply UTC offset: convert biased value to signed quarter-hours.
+  // Clamp against corrupted persisted values so display time can't drift outside [-12:00, +14:00].
+  if (utcOffsetQuarterHoursBiased > 104) utcOffsetQuarterHoursBiased = 104;
+  int offsetQuarterHours = static_cast<int>(utcOffsetQuarterHoursBiased) - 48;
+  int totalMinutes = static_cast<int>(h) * 60 + static_cast<int>(m) + offsetQuarterHours * 15;
+
+  // Wrap around 24 hours
+  totalMinutes = ((totalMinutes % 1440) + 1440) % 1440;
+
+  const int hour24 = totalMinutes / 60;
+  const int min = totalMinutes % 60;
+  if (use12Hour) {
+    const bool pm = hour24 >= 12;
+    int hour12 = hour24 % 12;
+    if (hour12 == 0) hour12 = 12;
+    snprintf(buf, bufSize, "%d:%02d %s", hour12, min, pm ? "PM" : "AM");
+  } else {
+    snprintf(buf, bufSize, "%02d:%02d", hour24, min);
+  }
+  return true;
 }

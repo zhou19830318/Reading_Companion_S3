@@ -29,6 +29,7 @@
 #include <limits>
 
 #include "AskAiActivity.h"
+#include "BoardFeatures.h"
 #include "BookmarkEntry.h"
 #include "CrossPointSettings.h"
 #include "CrossPointState.h"
@@ -723,6 +724,10 @@ bool EpubReaderActivity::relayConfigured() {
 }
 
 void EpubReaderActivity::startReadAloud() {
+#if !BOARD_HAS_SPEAKER
+  // C61 has no speaker; the menu row is compiled out and this is the backstop.
+  return;
+#else
   if (readAloudActive_.load(std::memory_order_relaxed)) return;
   if (!epub || !section || currentSpineIndex >= epub->getSpineItemsCount()) {
     LOG_ERR("ERS", "read-aloud: no readable page");
@@ -746,6 +751,7 @@ void EpubReaderActivity::startReadAloud() {
     return;
   }
   startReadAloudNow();
+#endif
 }
 
 void EpubReaderActivity::startReadAloudNow() {
@@ -1873,7 +1879,9 @@ void EpubReaderActivity::onReaderMenuConfirm(EpubReaderMenuActivity::MenuAction 
       break;
     }
     case EpubReaderMenuActivity::MenuAction::READ_ALOUD: {
+#if BOARD_HAS_SPEAKER
       startReadAloud();
+#endif
       break;
     }
     case EpubReaderMenuActivity::MenuAction::DICTIONARY: {

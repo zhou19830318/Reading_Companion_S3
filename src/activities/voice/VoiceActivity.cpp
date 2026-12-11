@@ -1,5 +1,7 @@
 #include "VoiceActivity.h"
 
+#include <BoardFeatures.h>
+
 // clang-format off
 // HalStorage.h pulls SdFat macros that collide with lwip's ip4_addr.h unless
 // seen first.
@@ -239,12 +241,14 @@ void VoiceActivity::onExit() {
   WiFi.setSleep(true);
   WIFI_IDLE.release();  // ends the onEnter() hold; the idle countdown resumes
   if (activeInstance_ == this) activeInstance_ = nullptr;
+#if BOARD_HAS_SPEAKER
   stopTts();
   if (ttsTask_ != nullptr) {
     vTaskDelete(ttsTask_);
     ttsTask_ = nullptr;
   }
   ttsPlayer_.reset();
+#endif
   recorder_.close();
   // The relay session belongs to this activity: cancel best-effort and release
   // the socket, then the
@@ -279,8 +283,13 @@ void VoiceActivity::onExit() {
 }
 
 bool VoiceActivity::preventAutoSleep() {
-  // Keep the radio and DAC alive while a spoken reply is still streaming.
-  return state_ == State::Listening || state_ == State::Sending || !ttsDone_;
+  // Keep the radio alive while a voice round is in flight. The extra TTS
+  // condition only exists on boards that can speak the reply.
+  return state_ == State::Listening || state_ == State::Sending
+#if BOARD_HAS_SPEAKER
+         || !ttsDone_
+#endif
+      ;
 }
 
 bool VoiceActivity::preventAutoUpdate() const {
@@ -677,6 +686,7 @@ void VoiceActivity::relayClose() {
   if (relay_ != nullptr) relay_->close();
 }
 
+#if BOARD_HAS_SPEAKER
 void VoiceActivity::ttsTaskTrampoline(void* ctx) { static_cast<VoiceActivity*>(ctx)->ttsTaskLoop(); }
 
 void VoiceActivity::ttsTaskLoop() {
@@ -689,8 +699,13 @@ void VoiceActivity::ttsTaskLoop() {
     ttsDone_ = true;
   }
 }
+#endif  // BOARD_HAS_SPEAKER
 
 void VoiceActivity::startTtsReply() {
+#if !BOARD_HAS_SPEAKER
+  // C61 has no speaker: the relay reply is shown as text only.
+  return;
+#else
   if (relayReply_ == nullptr || relayReplyLen_ == 0) return;
   // A new round must not reset the reply buffer under a still-speaking task.
   if (!ttsDone_) stopTts();
@@ -713,9 +728,11 @@ void VoiceActivity::startTtsReply() {
   ttsDone_ = false;
   LOG_INF("VOICE", "TTS reply start (%u bytes)", static_cast<unsigned>(relayReplyLen_));
   xTaskNotifyGive(ttsTask_);
+#endif
 }
 
 void VoiceActivity::stopTts() {
+#if BOARD_HAS_SPEAKER
   if (ttsTask_ == nullptr || ttsDone_) return;
   if (ttsPlayer_ != nullptr) ttsPlayer_->stop();
   // speak() checks the flag every pass but can sit in one I2S write (1 s
@@ -723,6 +740,7 @@ void VoiceActivity::stopTts() {
   // the full 120 s stream cap.
   for (int i = 0; i < 300 && !ttsDone_; ++i) delay(10);
   if (!ttsDone_) LOG_ERR("VOICE", "TTS stop timeout");
+#endif
 }
 
 void VoiceActivity::settleRelaySuccess() {

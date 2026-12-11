@@ -1,5 +1,7 @@
 #include "components/AnswerVoice.h"
 
+#if BOARD_HAS_SPEAKER
+
 #include <Logging.h>
 #include <Memory.h>
 #include <WifiIdleManager.h>
@@ -107,3 +109,4 @@ void AnswerVoice::releaseHold() {
     held_ = false;
   }
 }
+#endif  // BOARD_HAS_SPEAKER

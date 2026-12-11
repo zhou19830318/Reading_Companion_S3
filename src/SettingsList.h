@@ -1,9 +1,13 @@
 #pragma once
 
+#include <BoardFeatures.h>
 #include <HalClock.h>
-#include <HalTiltGesture.h>
 #include <I18n.h>
 #include <SdCardFontRegistry.h>
+
+#if BOARD_HAS_TILT
+#include <HalTiltGesture.h>
+#endif
 
 #include <algorithm>
 #include <cstring>
@@ -195,8 +199,10 @@ inline std::vector<SettingInfo> getSettingsList(const SdCardFontRegistry* regist
                           "shortPwrBtn", StrId::STR_CAT_CONTROLS),
         SettingInfo::Toggle(StrId::STR_PWR_BTN_FOOTNOTE_BACK, &CrossPointSettings::pwrBtnFootnoteBack,
                             "pwrBtnFootnoteBack", StrId::STR_CAT_CONTROLS),
+#if BOARD_HAS_SPEAKER
         SettingInfo::Toggle(StrId::STR_SOUND_FEEDBACK, &CrossPointSettings::soundFeedback, "soundFeedback",
                             StrId::STR_CAT_CONTROLS),
+#endif
 
         // --- System ---
         SettingInfo::Value(
@@ -223,10 +229,12 @@ inline std::vector<SettingInfo> getSettingsList(const SdCardFontRegistry* regist
         // interrupts reading, so it stays a plain toggle with no extra mode.
         SettingInfo::Toggle(StrId::STR_PLAN_REMINDER, &CrossPointSettings::planReminder, "planReminder",
                             StrId::STR_CAT_SYSTEM),
+#if BOARD_HAS_SPEAKER
         // Master volume (0-100, step 10). Adjusted with Up/Down on the device
         // (see SettingsActivity::loop); Confirm cycles like other VALUE items.
         SettingInfo::Value(StrId::STR_VOLUME, &CrossPointSettings::volume, {0, 100, 10}, "volume",
                            StrId::STR_CAT_SYSTEM),
+#endif
 
         // --- KOReader Sync (web-only, uses KOReaderCredentialStore) ---
         SettingInfo::DynamicString(
@@ -277,6 +285,7 @@ inline std::vector<SettingInfo> getSettingsList(const SdCardFontRegistry* regist
         SettingInfo::Enum(StrId::STR_XTC_STATUS_BAR, &CrossPointSettings::xtcStatusBarMode,
                           {StrId::STR_HIDE, StrId::STR_BOTTOM, StrId::STR_TOP}, "xtcStatusBarMode",
                           StrId::STR_CUSTOMISE_STATUS_BAR),
+#if BOARD_HAS_RTC
         // Clock entries (web settings only; device UI uses ClockOffsetActivity for the offset).
         // Range 0..104 = quarter-hour steps from UTC-12:00 to UTC+14:00, biased by 48.
         SettingInfo::Enum(StrId::STR_CLOCK, &CrossPointSettings::statusBarClock,
@@ -291,9 +300,12 @@ inline std::vector<SettingInfo> getSettingsList(const SdCardFontRegistry* regist
         // on next WiFi connect, which is useful when crossing time zones.
         SettingInfo::Toggle(StrId::STR_CLOCK_SYNCED, &CrossPointSettings::clockHasBeenSynced, "clockHasBeenSynced",
                             StrId::STR_CUSTOMISE_STATUS_BAR),
+#endif
     };
+#if BOARD_HAS_TILT
     // Only show tilt page turn where a motion sensor exists: the X3 gyroscope
-    // or the OnePage V3.1 accelerometer.
+    // or the OnePage V3.1 accelerometer. C61 has neither, so the row is
+    // compiled out entirely.
     if (TILT.isAvailable()) {
       // Insert after the short power button setting (end of Controls section)
       for (auto it = v.begin(); it != v.end(); ++it) {
@@ -305,6 +317,7 @@ inline std::vector<SettingInfo> getSettingsList(const SdCardFontRegistry* regist
         }
       }
     }
+#endif
     return v;
   }();
 

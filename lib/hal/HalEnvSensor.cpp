@@ -3,11 +3,12 @@
 #include <Logging.h>
 #include <Wire.h>
 
+#include "BoardFeatures.h"
 #include "HalGPIO.h"
 
 HalEnvSensor HalEnvSensor::instance;
 
-#if defined(ONEPAGE_S3)
+#if BOARD_HAS_ENV_SENSOR
 
 namespace {
 constexpr uint8_t SHT30_CMD_MEASURE_HIGH = 0x24;  // single shot, no clock stretching
@@ -68,7 +69,7 @@ bool HalEnvSensor::read(float& temperatureC, float& humidityPercent) {
   return true;
 }
 
-#else  // !ONEPAGE_S3
+#else  // !BOARD_HAS_ENV_SENSOR (C61: no SHT30 fitted)
 
 bool HalEnvSensor::begin() {
   available = false;
@@ -77,4 +78,4 @@ bool HalEnvSensor::begin() {
 
 bool HalEnvSensor::read(float&, float&) { return false; }
 
-#endif  // ONEPAGE_S3
+#endif  // BOARD_HAS_ENV_SENSOR

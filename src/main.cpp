@@ -1,4 +1,5 @@
 #include <Arduino.h>
+#include <BoardFeatures.h>
 #include <CloudConfig.h>
 #include <Epub.h>
 #include <FontCacheManager.h>
@@ -17,7 +18,9 @@
 #include <ReadingAggregate.h>
 #include <ReadingSessionFormat.h>
 #include <SPI.h>
+#if BOARD_HAS_SPEAKER
 #include <TtsPlayer.h>
+#endif
 #include <WiFi.h>
 #include <WifiIdleManager.h>
 #include <builtinFonts/all.h>
@@ -304,7 +307,9 @@ void enterDeepSleep(bool fromTimeout = false) {
   // are cut, or Q2 keeps the MAX98357A alive through sleep.
   UiSound::shutdown();
 
+#if BOARD_HAS_TILT
   TILT.deepSleep();
+#endif
   display.deepSleep();
   LOG_DBG("MAIN", "Entering deep sleep");
 
@@ -487,29 +492,33 @@ void setup() {
   // while pre-indexing a 36 MB image-heavy EPUB, with the render task blocked
   // on the bus and resetting the device in a loop). Widen the window so a slow
   // card degrades to a pause instead of a reboot; a genuine deadlock still
-  // panics and recovers. The idle-core mask matches the framework default
-  // (CPU1 idle checked, CPU0 not).
+  // panics and recovers. Watch the last core's idle task (CPU1 on the dual-core
+  // S3, CPU0 on the single-core C61): hardcoding bit 1 made this call fail with
+  // ESP_ERR_INVALID_ARG on C61, leaving the 5 s default, so the first Home
+  // render (20+ on-demand SD glyphs, ~6 s) tripped the TWDT and rebooted.
   {
     esp_task_wdt_config_t wdtConfig = {};
     wdtConfig.timeout_ms = 30000;
-    wdtConfig.idle_core_mask = 1u << 1;
+    wdtConfig.idle_core_mask = 1u << (CONFIG_FREERTOS_NUMBER_OF_CORES - 1);
     wdtConfig.trigger_panic = true;
     if (esp_task_wdt_reconfigure(&wdtConfig) != ESP_OK) {
       LOG_ERR("MAIN", "Task WDT reconfigure failed");
     }
   }
-#if !defined(ONEPAGE_C61)
+#if BOARD_HAS_TILT
   // X3/X4: QMI8658 gyroscope. OnePage V3.1: MSA311 accelerometer (no gyro).
-  // C61 skips the probe entirely: I2C probing there (incl. the GPIO0 strap)
-  // hangs into a CPU_LOCKUP.
+  // C61 has neither and skips the probe entirely: I2C probing there (incl. the
+  // GPIO0 strap) hangs into a CPU_LOCKUP.
   TILT.begin();
 #endif
-  // X3 DS3231 or OnePage V3.1 PCF8563; no-op on C61 (no RTC fitted).
+#if BOARD_HAS_RTC
+  // X3 DS3231 or OnePage V3.1 PCF8563.
   halClock.begin();
   // time() starts at 0 on every boot. Reading history and chat stamps read it
   // directly, so seed it from the RTC (kept in UTC) instead of waiting for NTP.
   halClock.seedSystemTimeFromRTC();
-#if defined(ONEPAGE_S3)
+#endif
+#if BOARD_HAS_ENV_SENSOR
   ENV_SENSOR.begin();  // SHT30 is optional; absent hardware just disables it
 #endif
 
@@ -527,10 +536,12 @@ void setup() {
   HalSystem::checkPanic();
 
   SETTINGS.loadFromFile();
+#if BOARD_HAS_SPEAKER
   // Relay TTS reads the user's volume through this getter (the lib layer cannot
   // see CrossPointSettings). Registered once; every TtsPlayer picks up changes
   // live, including the serial SPEAK debug path.
   VoiceRelay::TtsPlayer::setVolumeSource([]() -> uint8_t { return SETTINGS.volume; });
+#endif
 #if defined(ONEPAGE_C61) || defined(ONEPAGE_S3)
   // OnePage bringup: force front buttons to a 1:1 layout (physical BACK/CONFIRM/
   // LEFT/RIGHT = logical), overriding any X4-specific mapping carried in a
@@ -781,7 +792,9 @@ void loop() {
 #endif
   UiSound::poll();
 
+#if BOARD_HAS_TILT
   TILT.update(SETTINGS.tiltPageTurn, SETTINGS.orientation, activityManager.isReaderActivity());
+#endif
 
   renderer.setFadingFix(SETTINGS.fadingFix);
   renderer.setRefreshCadence(SETTINGS.getRefreshFrequency());
@@ -910,10 +923,14 @@ void loop() {
         runSensorReport();
       } else if (cmd == "MIC") {
         runAudioLoopback(2);
+#if BOARD_HAS_SPEAKER
       } else if (cmd == "SPKMAX") {
         runMaxVolumeTest(3);
+#endif
+#if BOARD_HAS_ACCEL
       } else if (cmd == "IMU") {
         runAccelReport();
+#endif
       } else if (cmd == "SCREENSHOT") {
         // A key press may still be rendering (cold glyph loads and EPD refresh
         // take seconds); dumping mid-render ships a half-drawn page. Wait for
@@ -926,7 +943,9 @@ void loop() {
         // during the dump still reaches the activity once it returns.
         const auto pollInputsWhileBlocked = []() {
           gpio.pollWhileBlocked();
+#if BOARD_HAS_TILT
           TILT.update(SETTINGS.tiltPageTurn, SETTINGS.orientation, activityManager.isReaderActivity());
+#endif
         };
         const unsigned long renderWaitStart = millis();
         for (;;) {
@@ -1285,6 +1304,7 @@ void loop() {
         } else {
           logSerial.println("RELAY bad args (RELAY <url>|<token>)");
         }
+#if BOARD_HAS_SPEAKER
       } else if (cmd.startsWith("SPEAK ")) {
         // Debug: read text aloud through the relay's TTS socket. The reader
         // side of read-aloud is not wired into the UI yet, so this is the only
@@ -1310,6 +1330,7 @@ void loop() {
         UiSound::poll();
         SETTINGS.soundFeedback = saved;
         logSerial.println("SOUNDTEST_END");
+#endif
       } else if (cmd.startsWith("SETDATE ")) {
         // Debug: set the RTC without Wi-Fi so the date-dependent screens can be
         // exercised offline. Format: SETDATE yyyy-mm-dd HH:MM[:SS]
@@ -1457,7 +1478,11 @@ void loop() {
   // Check for any user activity (button press or release) or active background work
   static unsigned long lastActivityTime = millis();
   const bool anyButtonPressed = gpio.wasAnyPressed();
+#if BOARD_HAS_TILT
   if (anyButtonPressed || gpio.wasAnyReleased() || TILT.hadActivity() || activityManager.preventAutoSleep()) {
+#else
+  if (anyButtonPressed || gpio.wasAnyReleased() || activityManager.preventAutoSleep()) {
+#endif
     lastActivityTime = millis();         // Reset inactivity timer
     powerManager.setPowerSaving(false);  // Restore normal CPU frequency on user activity
   }

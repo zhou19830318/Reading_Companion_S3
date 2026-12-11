@@ -1,5 +1,6 @@
 #include "PreIndexer.h"
 
+#include <Arduino.h>
 #include <Epub.h>
 #include <Epub/Section.h>
 #include <FsHelpers.h>
@@ -112,6 +113,12 @@ void PreIndexer::tick(GfxRenderer& renderer, const bool allowed) {
   if (!needWork()) {
     return;
   }
+  // A failed xTaskCreate() is not worth retrying on every 10 ms tick: a WiFi
+  // session leaves the C61 with too little contiguous internal heap, and the
+  // repeated alloc attempts only add churn (and one ERR line per attempt).
+  if (static_cast<int32_t>(millis() - spawnRetryAtMs_) < 0) {
+    return;
+  }
   spawn(renderer);
 }
 
@@ -212,16 +219,23 @@ bool PreIndexer::needWork() {
   return !queue_.empty() || !dirs_.empty();
 }
 
-void PreIndexer::spawn(GfxRenderer& renderer) {
+bool PreIndexer::spawn(GfxRenderer& renderer) {
   renderer_ = &renderer;
   cancel_.store(false, std::memory_order_relaxed);
   done_.store(false, std::memory_order_relaxed);
   // 8192 B stack: mirrors NextChapterIndexer's bgIndex task, which runs the
   // same parser and layout call stacks (expat buffers + Section layout locals).
   if (xTaskCreate(&PreIndexer::taskTrampoline, "preIdx", 8192, this, 1, &handle_) != pdPASS) {
-    LOG_ERR("PRE", "Failed to create pre-index task");
+    if (!spawnFailureLogged_) {
+      LOG_ERR("PRE", "Failed to create pre-index task");
+      spawnFailureLogged_ = true;
+    }
     handle_ = nullptr;
+    spawnRetryAtMs_ = millis() + 5000;
+    return false;
   }
+  spawnFailureLogged_ = false;
+  return true;
 }
 
 void PreIndexer::taskTrampoline(void* arg) { static_cast<PreIndexer*>(arg)->run(); }

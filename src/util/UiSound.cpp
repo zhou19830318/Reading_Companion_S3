@@ -1,5 +1,9 @@
 #include "UiSound.h"
 
+#include <BoardFeatures.h>
+
+#if BOARD_HAS_SPEAKER
+
 #include <HalAudio.h>
 #include <HalPowerManager.h>
 #include <Logging.h>
@@ -171,3 +175,18 @@ void shutdown() {
 }
 
 }  // namespace UiSound
+
+#else  // !BOARD_HAS_SPEAKER (C61: no amplifier, no UI tones)
+
+namespace UiSound {
+
+void key() {}
+void onButtonPress(bool, bool) {}
+void pageTurn(bool) {}
+void alert() {}
+void poll() {}
+void shutdown() {}
+
+}  // namespace UiSound
+
+#endif  // BOARD_HAS_SPEAKER

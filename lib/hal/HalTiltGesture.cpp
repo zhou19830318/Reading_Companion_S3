@@ -4,12 +4,13 @@
 
 #include <cmath>
 
+#include "BoardFeatures.h"
 #include "HalAccelSensor.h"
 #include "HalTiltSensor.h"
 
 HalTiltGesture HalTiltGesture::instance;
 
-#if defined(ONEPAGE_S3)
+#if BOARD_HAS_ACCEL
 
 namespace {
 
@@ -199,7 +200,9 @@ void HalTiltGesture::clearPendingEvents() {
   hadActivityFlag = false;
 }
 
-#else  // !ONEPAGE_S3 — X3/X4 keep the gyroscope implementation untouched
+#elif !defined(ONEPAGE_C61)
+
+// X3/X4 keep the gyroscope implementation untouched.
 
 void HalTiltGesture::begin() {
   halTiltSensor.begin();
@@ -222,4 +225,15 @@ void HalTiltGesture::deepSleep() { halTiltSensor.deepSleep(); }
 
 void HalTiltGesture::clearPendingEvents() { halTiltSensor.clearPendingEvents(); }
 
-#endif  // ONEPAGE_S3
+#else  // ONEPAGE_C61: no motion sensor fitted, keep the facade inert
+
+void HalTiltGesture::begin() {}
+bool HalTiltGesture::isAvailable() const { return false; }
+void HalTiltGesture::update(uint8_t, uint8_t, bool) {}
+bool HalTiltGesture::wasTiltedForward() { return false; }
+bool HalTiltGesture::wasTiltedBack() { return false; }
+bool HalTiltGesture::hadActivity() { return false; }
+void HalTiltGesture::deepSleep() {}
+void HalTiltGesture::clearPendingEvents() {}
+
+#endif  // BOARD_HAS_ACCEL / ONEPAGE_C61

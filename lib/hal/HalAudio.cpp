@@ -2,7 +2,9 @@
 
 #include <Logging.h>
 
-#if defined(ONEPAGE_S3)
+#include "BoardFeatures.h"
+
+#if BOARD_HAS_SPEAKER
 #include <driver/i2s_common.h>
 #include <driver/i2s_std.h>
 
@@ -11,7 +13,7 @@
 
 HalAudio HalAudio::instance;
 
-#if defined(ONEPAGE_S3)
+#if BOARD_HAS_SPEAKER
 
 namespace {
 // 256 samples = 16 ms at 16 kHz. Kept small so beep() does not need a large
@@ -237,7 +239,7 @@ bool HalAudio::isStreamActive(unsigned long withinMs) const {
   return ready && lastPcmMs != 0 && millis() - lastPcmMs < withinMs;
 }
 
-#else  // !ONEPAGE_S3
+#else  // !BOARD_HAS_SPEAKER (C61: no I2S amp, keep the API silent)
 
 bool HalAudio::begin() { return false; }
 void HalAudio::end() {}
@@ -248,4 +250,4 @@ bool HalAudio::tone(uint16_t, uint16_t, int16_t) { return false; }
 bool HalAudio::writePcm(const int16_t*, size_t) { return false; }
 bool HalAudio::setSampleRate(uint32_t) { return false; }
 
-#endif  // ONEPAGE_S3
+#endif  // BOARD_HAS_SPEAKER

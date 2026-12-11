@@ -2,7 +2,6 @@
 
 #include <Arduino.h>
 #include <HalAccelSensor.h>
-#include <HalAudio.h>
 #include <HalClock.h>
 #include <HalEnvSensor.h>
 #include <HalPowerManager.h>
@@ -10,12 +9,19 @@
 
 #include <cmath>
 
+#include "BoardFeatures.h"
+
+#if BOARD_HAS_SPEAKER
+#include <HalAudio.h>
+#endif
+
 #if defined(ONEPAGE_S3)
 #include <HalMicrophone.h>
 #include <Recorder.h>
 #endif
 
 namespace {
+#if BOARD_HAS_ACCEL
 void logAccelSample() {
   float x = 0;
   float y = 0;
@@ -27,9 +33,11 @@ void logAccelSample() {
   LOG_INF("HW", "ACCEL: X=%d mg Y=%d mg Z=%d mg", static_cast<int>(lroundf(x * 1000.0f)),
           static_cast<int>(lroundf(y * 1000.0f)), static_cast<int>(lroundf(z * 1000.0f)));
 }
+#endif
 }  // namespace
 
 void runSensorReport() {
+#if BOARD_HAS_ENV_SENSOR
   float t = 0;
   float h = 0;
   if (ENV_SENSOR.read(t, h)) {
@@ -38,7 +46,11 @@ void runSensorReport() {
   } else {
     LOG_ERR("HW", "SHT30 read failed");
   }
+#else
+  LOG_INF("HW", "SHT30 not fitted on this board");
+#endif
 
+#if BOARD_HAS_RTC
   uint8_t hour = 0;
   uint8_t minute = 0;
   if (halClock.getTime(hour, minute)) {
@@ -48,15 +60,26 @@ void runSensorReport() {
   } else {
     LOG_ERR("HW", "RTC not available");
   }
+#else
+  LOG_INF("HW", "RTC not fitted on this board");
+#endif
 
+#if BOARD_HAS_ACCEL
   if (!ACCEL.isAvailable() && !ACCEL.begin()) {
     LOG_ERR("HW", "ACCEL not available");
     return;
   }
   logAccelSample();
+#else
+  LOG_INF("HW", "ACCEL not fitted on this board");
+#endif
 }
 
 void runAccelReport() {
+#if !BOARD_HAS_ACCEL
+  LOG_INF("HW", "ACCEL not fitted on this board");
+  return;
+#else
   if (!ACCEL.isAvailable() && !ACCEL.begin()) {
     LOG_ERR("HW", "ACCEL not available");
     return;
@@ -65,6 +88,7 @@ void runAccelReport() {
     logAccelSample();
     delay(100);
   }
+#endif
 }
 
 bool runAudioLoopback(uint32_t seconds) {
@@ -186,6 +210,7 @@ void runHardwareSelfTest() {
   LOG_INF("HW", "=== hardware self-test ===");
   runSensorReport();
 
+#if BOARD_HAS_SPEAKER
   LOG_INF("HW", "SPK: 1 kHz beep");
   bool beepOk = false;
   {
@@ -195,6 +220,9 @@ void runHardwareSelfTest() {
   LOG_INF("HW", "SPK: beep returned %d", beepOk ? 1 : 0);
   delay(100);
   runAudioLoopback(2);
+#else
+  LOG_INF("HW", "SPK: not fitted, skipping audio tests");
+#endif
 
   LOG_INF("HW", "=== hardware self-test done ===");
 }

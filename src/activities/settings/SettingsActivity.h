@@ -1,4 +1,5 @@
 #pragma once
+#include <BoardFeatures.h>
 #include <I18n.h>
 
 #include <functional>
@@ -178,7 +179,9 @@ class SettingsActivity final : public Activity {
   void enterCategory(int categoryIndex);
   void toggleCurrentSetting();
   void openSleepTimeoutPicker();
+#if BOARD_HAS_SPEAKER
   void openVolumePicker();
+#endif
   void rebuildSettingsLists();
   void syncQuickResumeTimeoutForSleepScreen(bool sleepScreenChanged, bool quickResumeTimeoutChanged);
 
