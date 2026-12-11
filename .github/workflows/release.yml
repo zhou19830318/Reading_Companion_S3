@@ -39,8 +39,11 @@ jobs:
       - name: Install PlatformIO Core + esptool
         run: |
           uv pip install --system -U https://github.com/pioarduino/platformio-core/archive/refs/tags/v6.1.19.zip
-          # esptool v5 provides `merge-bin` and recognises ESP32-C61.
-          uv pip install --system -U esptool
+          # esptool v5 provides `merge-bin` and recognises ESP32-C61. Pin the
+          # major: an esptool 4.x on PATH rejects `--chip esp32c61` with an
+          # argparse error (exit 2), which is how the v1.16.6 merge step failed.
+          uv pip install --system -U "esptool>=5,<6"
+          python -m esptool version
 
       - name: Cache PlatformIO packages
         uses: actions/cache@v4
@@ -61,7 +64,14 @@ jobs:
 
       - name: Merge each board into a single 0x0 flash image
         run: |
-          set -euo pipefail
+          set -euxo pipefail
+          # Both the merge tool version and the input files are logged, so a
+          # failure here is diagnosable without the interactive log viewer.
+          python -m esptool version
+          ls -l .pio/build/onepage_s3/bootloader.bin .pio/build/onepage_s3/partitions.bin \
+                .pio/build/onepage_s3/firmware.bin \
+                .pio/build/onepage/bootloader.bin .pio/build/onepage/partitions.bin \
+                .pio/build/onepage/firmware.bin
           VERSION="${GITHUB_REF_NAME}"
           S3_BIN="onepage-s3-firmware-${VERSION}.bin"
           C61_BIN="onepage-c61-firmware-${VERSION}.bin"
