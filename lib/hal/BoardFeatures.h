@@ -47,13 +47,3 @@
 #else
 #define BOARD_HAS_TILT 0
 #endif
-
-// The meeting assistant (AI hub third card) is a long-session audio feature: it
-// captures for up to two hours and reviews the transcript afterwards. Only the
-// OnePage V3.1 audio set (PDM mic + MAX98357A speaker) ships it; the C61 board
-// has no amplifier, so its AI hub offers chat and image generation only.
-#if BOARD_HAS_SPEAKER
-#define BOARD_HAS_MEETING 1
-#else
-#define BOARD_HAS_MEETING 0
-#endif

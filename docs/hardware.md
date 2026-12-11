@@ -180,8 +180,8 @@ PCF8563 时间、MSA311 加速度、麦克风 RMS 与扬声器回环）。它只
   分区或安全结论套到 C61。该板没有 SHT30 温湿度、PCF8563/DS3231 RTC、
   MSA311 三轴加速度计和 MAX98357A I2S 功放；`lib/hal/BoardFeatures.h` 的
   `BOARD_HAS_*` 在编译期隔离对应驱动、初始化路径和设置项，S3 路径不受影响。
-  没有功放也就没有长会话音频的落地播放，因此 `BOARD_HAS_MEETING` 在 C61 为 0：
-  AI 中心的「会议助手」卡片与 `MeetingActivity` 都不进入 C61 镜像。
+  会议助手是「录音 → 中继逐句转写 → 屏幕上阅读纪要」的链路，只用 PDM 麦克风、
+  不需要功放播放，因此两块板都保留 AI 中心的第三张卡片（`MeetingActivity`）。
   发布时两个目标分别产出合并镜像：`onepage-s3-firmware-*.bin`（`onepage_s3`）
   与 `onepage-c61-firmware-*.bin`（`onepage`），见 `.github/workflows/release.yml`。
   无 RTC 时万年历使用 Wi-Fi SNTP 得到的系统时间（掉电后需重新联网校时），

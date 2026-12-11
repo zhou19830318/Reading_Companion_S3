@@ -1,7 +1,5 @@
 #include "MeetingActivity.h"
 
-#if BOARD_HAS_MEETING
-
 #include <CloudConfig.h>
 #include <GfxRenderer.h>
 #include <HalMicrophone.h>
@@ -535,5 +533,3 @@ void MeetingActivity::render(RenderLock&&) {
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
   renderer.displayBuffer();
 }
-
-#endif  // BOARD_HAS_MEETING

@@ -1,12 +1,5 @@
 #pragma once
 
-#include <BoardFeatures.h>
-
-// The meeting assistant needs the board's full audio set (see BoardFeatures.h):
-// the C61 build has no amplifier and compiles this activity out entirely, so
-// the header is empty there and the AI hub drops its third card.
-#if BOARD_HAS_MEETING
-
 #include <VoiceRelayClient.h>
 
 #include <cstdint>
@@ -97,5 +90,3 @@ class MeetingActivity final : public Activity {
 
   bool hasRelayConfig() const;
 };
-
-#endif  // BOARD_HAS_MEETING
