@@ -52,45 +52,58 @@ jobs:
           key: pio-${{ runner.os }}-${{ hashFiles('platformio.ini') }}
           restore-keys: pio-${{ runner.os }}-
 
-      - name: Build (env:onepage_s3, ESP32-S3R8)
-        run: pio run -e onepage_s3
-
-      - name: Build (env:onepage, ESP32-C61)
-        # The C61 env carries its own custom_sdkconfig (BT off, PSRAM 40 MHz,
-        # shrunken Wi-Fi pools) and rebuilds the arduino framework from source,
-        # so this step is much slower than the S3 build. It is kept in the same
-        # release because the two OnePage boards need different images.
-        run: pio run -e onepage
-
-      - name: Merge each board into a single 0x0 flash image
+      # Each board is built and merged in the same step, in that order.
+      # pioarduino's custom_sdkconfig path (env:onepage) reinstalls/recompiles the
+      # shared Arduino framework and cleans the project build tree, so an image
+      # left in .pio/build between two env builds is not guaranteed to survive.
+      # Merging immediately after the build that produced it does not depend on
+      # either env's build directory outliving the other.
+      - name: Build + merge (env:onepage_s3, ESP32-S3R8)
         run: |
           set -euxo pipefail
-          # Both the merge tool version and the input files are logged, so a
-          # failure here is diagnosable without the interactive log viewer.
-          python -m esptool version
-          ls -l .pio/build/onepage_s3/bootloader.bin .pio/build/onepage_s3/partitions.bin \
-                .pio/build/onepage_s3/firmware.bin \
-                .pio/build/onepage/bootloader.bin .pio/build/onepage/partitions.bin \
-                .pio/build/onepage/firmware.bin
-          VERSION="${GITHUB_REF_NAME}"
-          S3_BIN="onepage-s3-firmware-${VERSION}.bin"
-          C61_BIN="onepage-c61-firmware-${VERSION}.bin"
+          pio run -e onepage_s3
+          ENV_BUILD=".pio/build/onepage_s3"
+          for f in bootloader.bin partitions.bin firmware.bin; do
+            if [ ! -f "${ENV_BUILD}/${f}" ]; then
+              echo "::error::missing ${ENV_BUILD}/${f} after pio run -e onepage_s3"
+              ls -l "${ENV_BUILD}" || true
+              exit 1
+            fi
+          done
+          S3_BIN="onepage-s3-firmware-${GITHUB_REF_NAME}.bin"
           # Offsets match partitions.csv and the hardware-verified local merge:
           # bootloader @ 0x0, partition table @ 0x8000, app @ 0x10000.
           # Keep DIO: merge-bin rewrites the bootloader header, and a QIO header
           # boot-loops on the S3's PY25Q128HA/Winbond boards (verified 2026-12-08).
           python -m esptool --chip esp32s3 merge-bin -o "${S3_BIN}" \
             --flash-mode dio --flash-freq 80m --flash-size 16MB \
-            0x0 .pio/build/onepage_s3/bootloader.bin \
-            0x8000 .pio/build/onepage_s3/partitions.bin \
-            0x10000 .pio/build/onepage_s3/firmware.bin
+            0x0 "${ENV_BUILD}/bootloader.bin" \
+            0x8000 "${ENV_BUILD}/partitions.bin" \
+            0x10000 "${ENV_BUILD}/firmware.bin"
+          echo "S3_BIN=${S3_BIN}" >> "$GITHUB_ENV"
+
+      - name: Build + merge (env:onepage, ESP32-C61)
+        # This env carries its own custom_sdkconfig (BT off, PSRAM 40 MHz,
+        # shrunken Wi-Fi pools) and rebuilds the arduino framework from source,
+        # so it is much slower than the S3 build.
+        run: |
+          set -euxo pipefail
+          pio run -e onepage
+          ENV_BUILD=".pio/build/onepage"
+          for f in bootloader.bin partitions.bin firmware.bin; do
+            if [ ! -f "${ENV_BUILD}/${f}" ]; then
+              echo "::error::missing ${ENV_BUILD}/${f} after pio run -e onepage"
+              ls -l "${ENV_BUILD}" || true
+              exit 1
+            fi
+          done
+          C61_BIN="onepage-c61-firmware-${GITHUB_REF_NAME}.bin"
           # The C61 board definition is DIO @ 80 MHz / 16 MB (boards/onepage-c61.json).
           python -m esptool --chip esp32c61 merge-bin -o "${C61_BIN}" \
             --flash-mode dio --flash-freq 80m --flash-size 16MB \
-            0x0 .pio/build/onepage/bootloader.bin \
-            0x8000 .pio/build/onepage/partitions.bin \
-            0x10000 .pio/build/onepage/firmware.bin
-          echo "S3_BIN=${S3_BIN}" >> "$GITHUB_ENV"
+            0x0 "${ENV_BUILD}/bootloader.bin" \
+            0x8000 "${ENV_BUILD}/partitions.bin" \
+            0x10000 "${ENV_BUILD}/firmware.bin"
           echo "C61_BIN=${C61_BIN}" >> "$GITHUB_ENV"
 
       - name: Generate manifest.json
