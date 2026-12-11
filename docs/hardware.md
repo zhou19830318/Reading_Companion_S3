@@ -177,6 +177,14 @@ PCF8563 时间、MSA311 加速度、麦克风 RMS 与扬声器回环）。它只
   换板后需重新确认。
 - **电池曲线**：电量估算基于 ADC 分压，未做逐批校准。
 - **C61 旧板**：`onepage` 环境保留但不在本项目验收范围；不要用 S3 的引脚、
-  分区或安全结论套到 C61。
+  分区或安全结论套到 C61。该板没有 SHT30 温湿度、PCF8563/DS3231 RTC、
+  MSA311 三轴加速度计和 MAX98357A I2S 功放；`lib/hal/BoardFeatures.h` 的
+  `BOARD_HAS_*` 在编译期隔离对应驱动、初始化路径和设置项，S3 路径不受影响。
+  没有功放也就没有长会话音频的落地播放，因此 `BOARD_HAS_MEETING` 在 C61 为 0：
+  AI 中心的「会议助手」卡片与 `MeetingActivity` 都不进入 C61 镜像。
+  发布时两个目标分别产出合并镜像：`onepage-s3-firmware-*.bin`（`onepage_s3`）
+  与 `onepage-c61-firmware-*.bin`（`onepage`），见 `.github/workflows/release.yml`。
+  无 RTC 时万年历使用 Wi-Fi SNTP 得到的系统时间（掉电后需重新联网校时），
+  无 SHT30 时隐藏室内温湿度行。
 - **真机验收责任**：构建成功 ≠ 硬件已验证。每次改动后仍需人工确认四个方向、
   按键、休眠 / 唤醒、SD 读写与 Wi-Fi。

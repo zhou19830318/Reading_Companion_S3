@@ -52,28 +52,46 @@ jobs:
       - name: Build (env:onepage_s3, ESP32-S3R8)
         run: pio run -e onepage_s3
 
-      - name: Merge into a single 0x0 flash image
+      - name: Build (env:onepage, ESP32-C61)
+        # The C61 env carries its own custom_sdkconfig (BT off, PSRAM 40 MHz,
+        # shrunken Wi-Fi pools) and rebuilds the arduino framework from source,
+        # so this step is much slower than the S3 build. It is kept in the same
+        # release because the two OnePage boards need different images.
+        run: pio run -e onepage
+
+      - name: Merge each board into a single 0x0 flash image
         run: |
           set -euo pipefail
           VERSION="${GITHUB_REF_NAME}"
-          BIN="onepage-s3-firmware-${VERSION}.bin"
+          S3_BIN="onepage-s3-firmware-${VERSION}.bin"
+          C61_BIN="onepage-c61-firmware-${VERSION}.bin"
           # Offsets match partitions.csv and the hardware-verified local merge:
           # bootloader @ 0x0, partition table @ 0x8000, app @ 0x10000.
           # Keep DIO: merge-bin rewrites the bootloader header, and a QIO header
-          # boot-loops on the PY25Q128HA/Winbond boards (verified 2026-12-08).
-          python -m esptool --chip esp32s3 merge-bin -o "${BIN}" \
+          # boot-loops on the S3's PY25Q128HA/Winbond boards (verified 2026-12-08).
+          python -m esptool --chip esp32s3 merge-bin -o "${S3_BIN}" \
             --flash-mode dio --flash-freq 80m --flash-size 16MB \
             0x0 .pio/build/onepage_s3/bootloader.bin \
             0x8000 .pio/build/onepage_s3/partitions.bin \
             0x10000 .pio/build/onepage_s3/firmware.bin
-          echo "BIN=${BIN}" >> "$GITHUB_ENV"
+          # The C61 board definition is DIO @ 80 MHz / 16 MB (boards/onepage-c61.json).
+          python -m esptool --chip esp32c61 merge-bin -o "${C61_BIN}" \
+            --flash-mode dio --flash-freq 80m --flash-size 16MB \
+            0x0 .pio/build/onepage/bootloader.bin \
+            0x8000 .pio/build/onepage/partitions.bin \
+            0x10000 .pio/build/onepage/firmware.bin
+          echo "S3_BIN=${S3_BIN}" >> "$GITHUB_ENV"
+          echo "C61_BIN=${C61_BIN}" >> "$GITHUB_ENV"
 
       - name: Generate manifest.json
-        run: node .github/gen-manifest.mjs --version "${GITHUB_REF_NAME}" --bin "${BIN}"
+        # The web flasher only offers the S3 image; the C61 image is published
+        # as a plain asset for manual flashing.
+        run: node .github/gen-manifest.mjs --version "${GITHUB_REF_NAME}" --bin "${S3_BIN}"
 
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            ${{ env.BIN }}
+            ${{ env.S3_BIN }}
+            ${{ env.C61_BIN }}
             manifest.json

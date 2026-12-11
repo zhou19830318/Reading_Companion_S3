@@ -1,7 +1,12 @@
 # OnePage Reader — 固件
 
-**当前固件版本：1.16.5**
+**当前固件版本：1.16.6**
 
+> **1.16.6 更新要点**
+> - **C61 旧板移除会议助手**：该板没有 MAX98357A 功放（也未装 SHT30 / RTC / 加速度计），AI 中心第三张卡片「会议助手」在 C61 构建中不再出现，相关界面与代码一并从该镜像编译排除；S3 构建不受影响，仍是 AI 对话 / AI 生图 / 会议助手三张卡片。
+> - **Releases 同时提供两块板固件**：`onepage-s3-firmware-*.bin`（ESP32-S3R8）与新增的 `onepage-c61-firmware-*.bin`（ESP32-C61，`[env:onepage]` 构建）。两者都是含 bootloader 与分区表的 `0x0` 合并镜像；网页安装器的 `manifest.json` 仍只指向 S3。
+> - 板级能力开关集中到 `lib/hal/BoardFeatures.h`：C61 用 `BOARD_HAS_*` 在编译期排除温湿度、RTC、扬声器、加速度计与会议助手，S3 路径行为不变。
+>
 > **1.16.5 更新要点**
 > - 修复未联网时点开收藏电台导致设备重启：Wi-Fi 未连接时播放器不再直接发起 DNS / TLS；收藏列表仍可离线查看，点播会先打开 Wi-Fi 选择页，连接成功后再播放。
 >
@@ -78,7 +83,7 @@ CrossPoint 是开源电子书阅读器固件——社区共建、完全可折腾
 - **AI 语音助手** —— 按住说话、流式语音识别与模型回答：录音实时流式送往内置 **VoiceRelay** 服务器，识别文本与回答以事件返回。设备端聊天历史与云端 API 密钥只存放在你自己的服务器上；relay 是唯一后端，没有本机 STT 或其它网关兜底。
 - **飞鸽传书** —— 两台 OnePage 通过同一个自建 relay 互发消息：在线实时收取、离线存储转发；支持语音转文字直达发送、键盘输入、按“当天 / 昨天 / 日期”显示消息时间，以及一键清空双方会话。消息由 relay 保存，默认保留 7 天 / 每接收方 100 条。
 - **AI 生图** —— 设备端文生图：生成、浏览设备端历史画廊、删除图片、或设为书籍封面——由 relay 的 t2i 提供方驱动。
-- **会议助手** —— 一次长录音对应一个 relay `meeting` 会话：逐句转写，结束后由 relay 用整场逐字稿生成结构化纪要（主题 / 要点 / 待办），设备上分页查看纪要与逐字稿。
+- **会议助手（仅 OnePage S3）** —— 一次长录音对应一个 relay `meeting` 会话：逐句转写，结束后由 relay 用整场逐字稿生成结构化纪要（主题 / 要点 / 待办），设备上分页查看纪要与逐字稿。C61 旧板没有功放，该入口与实现都不参与其编译。
 - **离线词典查询** —— 不离开书籍即可查词，由 relay 的离线词典卡（`relay/dict-data/`，无云端调用）提供。
 - **自建 VoiceRelay 服务器** —— 仓库自带 FastAPI 服务（`relay/`）：实时语音识别、流式 LLM 与图片生成统一在一个 API 之下，附 systemd / nginx（dev 与 prod TLS 两套站点）、Ubuntu 一键安装与 Windows 安装包、管理页（本机 / 远程 token、运行时容量与限流）、测试与离线词典数据。
 - **行情看板** —— 由 relay 的 `/api/v1/markets` 上游数据驱动的指数 / 个股卡片，在设备上即可查看当日与区间走势。
@@ -178,6 +183,7 @@ CrossPoint 是开源电子书阅读器固件——社区共建、完全可折腾
 1. 安装 [`esptool`](https://github.com/espressif/esptool)（`pip install esptool`）。
 2. 自行构建（`~/.platformio/penv/bin/pio run -e onepage_s3`）或从本仓库的 [Releases](https://github.com/zhou19830318/Reading_Companion_S3/releases) 页面下载 `onepage-s3-firmware-*.bin`。
    Release 产物是从 `0x0` 开始的合并镜像；自己构建的 `.pio/build/onepage_s3/firmware.bin` 则从 `0x10000` 烧录（或直接用 `pio run -e onepage_s3 -t upload`）。
+   **C61 旧板**请改用同一 Release 里的 `onepage-c61-firmware-*.bin`（对应 `[env:onepage]`），烧录参数为 `--chip esp32c61`；两块板的镜像不可互换。
 3. 用 USB-C 连接；找到串口（macOS 上为 `ls /dev/cu.usbmodem*`）。
 4. **烧录方式取决于板载 SPI flash 厂商** —— 先探测：`esptool --chip esp32s3 -p <port> flash-id`，读取 Manufacturer 字节：
    - **Winbond**（`ef`）：支持 stub + 压缩，较快：
