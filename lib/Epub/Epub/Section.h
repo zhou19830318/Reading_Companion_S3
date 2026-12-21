@@ -4,6 +4,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "Epub.h"
 
@@ -58,4 +59,14 @@ class Section {
 
   // Look up the synthetic paragraph index for the given rendered page.
   std::optional<uint16_t> getParagraphIndexForPage(uint16_t page) const;
+
+  // Main-loop-friendly variant used by the digital-twin state collector: loads
+  // the section's paragraph LUT once per Section object and answers later page
+  // lookups from RAM. Only the main loop may call this (the render task uses
+  // getParagraphIndexForPage(), which stays a plain per-call SD read).
+  std::optional<uint16_t> getParagraphIndexForPageCached(uint16_t page) const;
+
+ private:
+  mutable bool paragraphLutLoaded_ = false;
+  mutable std::vector<uint16_t> paragraphLut_;
 };

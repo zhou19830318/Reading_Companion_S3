@@ -75,7 +75,7 @@ class Settings(BaseSettings):
     asr_account_concurrency: int = Field(0, ge=0, le=256, alias="ASR_ACCOUNT_CONCURRENCY")
 
     llm_provider: str = Field("mock", alias="LLM_PROVIDER")  # mock | dashscope
-    llm_model: str = Field("qwen-flash", alias="LLM_MODEL")
+    llm_model: str = Field("qwen3.8-flash", alias="LLM_MODEL")
     llm_base_url: str = Field("", alias="LLM_BASE_URL")
     llm_system_prompt: str = Field(
         "你是一个阅读伴侣，回答简洁自然，面向朗读场景。",
@@ -261,6 +261,33 @@ class Settings(BaseSettings):
     summary_timeout_seconds: float = Field(45.0, alias="SUMMARY_TIMEOUT_SECONDS")
     sync_batch_max_ops: int = Field(50, alias="SYNC_BATCH_MAX_OPS")
 
+    # --- digital twin / control channel ------------------------------------
+    # Directory holding twin.db (device state projection, command journal,
+    # audit log). Empty = "run/twin" under the working directory; production
+    # pins this to /opt/reading-companion-relay/run/twin like the other stores.
+    relay_twin_dir: str = Field("", alias="RELAY_TWIN_DIR")
+    # A device projection is fresh only while online and recently observed.
+    # Stale/unknown state is never used as the basis for a reading command.
+    twin_stale_seconds: float = Field(30.0, ge=5.0, le=600.0, alias="TWIN_STALE_SECONDS")
+    # Result timeout grace on top of the command TTL. Covers command wire
+    # latency and a slow e-paper refresh; never retries the operation.
+    twin_result_grace_ms: int = Field(2000, ge=0, le=30000, alias="TWIN_RESULT_GRACE_MS")
+    twin_default_expires_ms: int = Field(5000, ge=500, le=60000, alias="TWIN_DEFAULT_EXPIRES_MS")
+    twin_max_expires_ms: int = Field(30000, ge=1000, le=120000, alias="TWIN_MAX_EXPIRES_MS")
+    # How long the deterministic voice fast path waits for the device result
+    # before speaking a truthful timeout message.
+    twin_voice_command_wait_ms: int = Field(4000, ge=500, le=15000, alias="TWIN_VOICE_COMMAND_WAIT_MS")
+    # Natural-language intent router: when the exact phrase tables miss a short
+    # command-like utterance, ask the LLM for a strict JSON tool plan and gate
+    # every step through tool_registry before sending anything to the device.
+    intent_router_enabled: bool = Field(True, alias="INTENT_ROUTER_ENABLED")
+    intent_router_max_chars: int = Field(80, ge=10, le=300, alias="INTENT_ROUTER_MAX_CHARS")
+    intent_router_timeout_seconds: float = Field(8.0, ge=1.0, le=30.0, alias="INTENT_ROUTER_TIMEOUT_SECONDS")
+    intent_router_max_tokens: int = Field(400, ge=64, le=2048, alias="INTENT_ROUTER_MAX_TOKENS")
+    # Control WebSocket is persistent; idle links without even a heartbeat are
+    # closed so a dead TCP session cannot pin a stale "online" projection.
+    twin_connection_idle_seconds: float = Field(120.0, ge=15.0, le=3600.0, alias="TWIN_CONNECTION_IDLE_SECONDS")
+
     # --- limits / timeouts (docs section 8) --------------------------------
     max_audio_seconds: int = Field(30, alias="MAX_AUDIO_SECONDS")
     # A meeting is one long session; the 30 s voice-turn cap would cut it off.
@@ -382,6 +409,11 @@ class Settings(BaseSettings):
     def library_books_dir(self) -> Path:
         base = Path(self.relay_library_dir) if self.relay_library_dir else Path("run/library")
         return base / "books"
+
+    @property
+    def twin_db_path(self) -> Path:
+        base = Path(self.relay_twin_dir) if self.relay_twin_dir else Path("run/twin")
+        return base / "twin.db"
 
     @property
     def weather_pin(self) -> tuple[float, float] | None:

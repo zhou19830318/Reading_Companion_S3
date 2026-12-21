@@ -2,11 +2,16 @@
 
 #if BOARD_HAS_SPEAKER
 
+#include <CloudConfig.h>
 #include <Logging.h>
 #include <Memory.h>
 #include <WifiIdleManager.h>
 
 #include <cstring>
+
+// Release the wake-word model before the worker task allocates its stack.
+extern "C" void wakeWordAudioBegin() __attribute__((weak));
+extern "C" void wakeWordAudioEnd() __attribute__((weak));
 
 AnswerVoice::~AnswerVoice() {
   stop();
@@ -50,11 +55,22 @@ void AnswerVoice::start(const char* text, const char* lang, const char* thenText
       return;
     }
   }
+  // Tear down the wake-word model here on the main task, before creating the
+  // worker or notifying it. Calling into ESP-SR model teardown from the 6 KB
+  // TTS task corrupted the PSRAM heap (CORRUPT HEAP in model_destroy/fbank).
+  if (wakeWordAudioBegin != nullptr) wakeWordAudioBegin();
   if (task_ == nullptr) {
-    // 12 KB: the WebSockets TLS handshake runs on this task, and PSRAM is not
-    // usable for task stacks (same budget as VoiceActivity's VoiceTts).
-    if (xTaskCreate(&trampoline, "CardTts", 12288, this, 1, &task_) != pdPASS) {
-      LOG_ERR("SPK", "TTS task create failed");
+    // Internal stack only (PSRAM stacks fault on NVS/flash access during
+    // spi_flash cache-disable). 8 KB covers plain ws:// now that the JSON body
+    // lives off the stack; wss:// TLS handshake keeps 12 KB.
+    CLOUD_CFG.load();
+    const bool tls = strncmp(CLOUD_CFG.relayUrl, "wss://", 6) == 0;
+    // 6 KB measured: an 8 KB request missed the largest free block by 12 bytes
+    // (8180); the TTS worker used ~3.6 KB of its 8 KB stack.
+    const uint32_t stackBytes = tls ? 12288 : 6144;
+    if (xTaskCreate(&trampoline, "CardTts", stackBytes, this, 1, &task_) != pdPASS) {
+      if (wakeWordAudioEnd != nullptr) wakeWordAudioEnd();
+      LOG_ERR("SPK", "TTS task create failed (stack=%u)", static_cast<unsigned>(stackBytes));
       task_ = nullptr;
       return;
     }

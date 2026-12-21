@@ -8,6 +8,11 @@
 #include <algorithm>
 #include <cmath>
 
+#if defined(ONEPAGE_S3)
+// Defined in src/wakeword/WakeWordDetector.cpp; weak so non-wake builds link.
+extern "C" void wakeWordSuspendForCapture() __attribute__((weak));
+#endif
+
 namespace Voice {
 
 Recorder::~Recorder() { close(); }
@@ -26,6 +31,12 @@ bool Recorder::begin(uint32_t sampleRate, uint32_t maxSeconds, uint32_t silenceM
     return false;
   }
 
+  // Local wake-word detection runs its own I2S consumer on S3: pause it and
+  // wait for the mic to be released before this capture takes over.
+#if defined(ONEPAGE_S3)
+  if (wakeWordSuspendForCapture != nullptr) wakeWordSuspendForCapture();
+#endif
+  if (MIC.isActive()) MIC.end();
   if (!MIC.begin()) {
     buffer_.reset();
     capacity_ = 0;
@@ -134,6 +145,16 @@ Recorder::Event Recorder::poll() {
     chunkSquares += sq;
     dcSum_ += s;
   }
+  int16_t chunkPeak = 0;
+  for (size_t i = 0; i < got; i++) {
+    const int32_t a = buffer_[samples_ + i] < 0 ? -static_cast<int32_t>(buffer_[samples_ + i])
+                                                 : static_cast<int32_t>(buffer_[samples_ + i]);
+    if (a > chunkPeak) chunkPeak = static_cast<int16_t>(a > 32767 ? 32767 : a);
+  }
+  static uint32_t dbgChunkSeq = 0;
+  LOG_INF("REC", "chunk#%lu t=%lu want=%u got=%u peak=%d", static_cast<unsigned long>(++dbgChunkSeq),
+          static_cast<unsigned long>(millis() - startMs_), static_cast<unsigned>(want), static_cast<unsigned>(got),
+          static_cast<int>(chunkPeak));
   samples_ += got;
   updateLevels();
 
@@ -147,6 +168,9 @@ Recorder::Event Recorder::poll() {
   if (silenceMs_ > 0 && got > 0) {
     const uint32_t chunkMs = static_cast<uint32_t>((got * 1000ULL) / 16000);
     const int32_t chunkRms = static_cast<int32_t>(sqrtf(static_cast<float>(chunkSquares) / static_cast<float>(got)));
+    LOG_INF("REC", "chunk#%lu t=%lu ms=%u rms=%ld %s", static_cast<unsigned long>(dbgChunkSeq),
+            static_cast<unsigned long>(millis() - startMs_), static_cast<unsigned>(chunkMs),
+            static_cast<long>(chunkRms), chunkRms >= vadRms_ ? "VOICED" : "quiet");
     if (!haveChunkRms_ || chunkRms < minChunkRms_) {
       minChunkRms_ = chunkRms;
     }

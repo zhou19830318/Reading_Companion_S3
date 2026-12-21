@@ -6,6 +6,7 @@
     This software is distributed without any warranty.
     See <http://creativecommons.org/publicdomain/zero/1.0/>.
 */
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -34,6 +35,12 @@ typedef float mp3d_sample_t;
 void mp3dec_f32_to_s16(const float *in, int16_t *out, int num_samples);
 #endif /* MINIMP3_FLOAT_OUTPUT */
 int mp3dec_decode_frame(mp3dec_t *dec, const uint8_t *mp3, int mp3_bytes, mp3d_sample_t *pcm, mp3dec_frame_info_t *info);
+/* Same decode, but with the 16 KB scratch area supplied by the caller (e.g. in
+ * PSRAM) instead of a 16 KB local on the calling task's stack. The device's
+ * internal DRAM cannot always provide a contiguous 20 KB task stack. */
+int mp3dec_decode_frame_scratch(mp3dec_t *dec, const uint8_t *mp3, int mp3_bytes, mp3d_sample_t *pcm,
+                                mp3dec_frame_info_t *info, void *scratch);
+size_t mp3dec_scratch_size(void);
 
 #ifdef __cplusplus
 }
@@ -1799,12 +1806,24 @@ void mp3dec_init(mp3dec_t *dec)
  *             number of consumed (or skippable) bytes, even when 0 is returned
  * @return number of PCM samples per channel, or 0 on error/EOF
  */
+size_t mp3dec_scratch_size(void)
+{
+    return sizeof(mp3dec_scratch_t);
+}
+
 int mp3dec_decode_frame(mp3dec_t *dec, const uint8_t *mp3, int mp3_bytes, mp3d_sample_t *pcm, mp3dec_frame_info_t *info)
+{
+    mp3dec_scratch_t scratch;
+    return mp3dec_decode_frame_scratch(dec, mp3, mp3_bytes, pcm, info, &scratch);
+}
+
+int mp3dec_decode_frame_scratch(mp3dec_t *dec, const uint8_t *mp3, int mp3_bytes, mp3d_sample_t *pcm,
+                                mp3dec_frame_info_t *info, void *scratch_mem)
 {
     int i = 0, igr, frame_size = 0, success = 1;
     const uint8_t *hdr;
     bs_t bs_frame[1];
-    mp3dec_scratch_t scratch;
+    mp3dec_scratch_t &scratch = *static_cast<mp3dec_scratch_t *>(scratch_mem);
     memset(scratch.ist_pos, 0, sizeof(scratch.ist_pos)); /* avoid use-of-uninitialized-value (scfsi reuse) */
 
     if (mp3_bytes > 4 && dec->header[0] == 0xff && hdr_compare(dec->header, mp3))

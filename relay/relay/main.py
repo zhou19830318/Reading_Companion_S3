@@ -39,6 +39,7 @@ from pydantic import BaseModel, Field
 from . import SERVICE_NAME, __version__
 from . import (
     admin_page,
+    control_protocol,
     device_store,
     dict_source,
     learning_store,
@@ -53,16 +54,22 @@ from . import (
     runtime,
     summary,
     t2i,
+    tool_registry,
     tts,
+    twin_service,
+    intent_router,
+    twin_store,
     weather,
 )
 from .auth import check_admin, check_device
 from .config import Settings, get_settings
+from .control_protocol import ControlProtocolError
 from .logging_setup import setup_logging
 from .protocol import ErrorCode, ProtocolError, parse_device_event
 from .providers import contract_report, make_llm_provider, pool
 from .providers.base import ProviderError
 from .session import VoiceSession
+from .twin_service import TwinError
 
 log = logging.getLogger("relay.main")
 
@@ -141,6 +148,16 @@ async def lifespan(app: FastAPI):
     library.open()
     app.state.library = library
     log.info("library store ready", extra={"db": str(library.db_path)})
+    # Digital twin: durable device-state projection, command journal and audit.
+    twin = twin_store.TwinStore(settings.twin_db_path, stale_seconds=settings.twin_stale_seconds)
+    twin.open()
+    app.state.twin_store = twin
+    app.state.twin_service = twin_service.TwinService(
+        settings,
+        twin,
+        intent_router=intent_router.LlmIntentRouter(settings, provider_factory=lambda: make_llm_provider(settings)),
+    )
+    log.info("twin store ready", extra={"db": str(twin.db_path)})
     app.state.markets = markets.MarketStore(settings)
     app.state.weather = weather.WeatherStore(settings)
     app.state.tts_active = 0
@@ -159,6 +176,8 @@ async def lifespan(app: FastAPI):
     if sessions:
         log.info("cancelling sessions at shutdown", extra={"count": len(sessions)})
         await asyncio.gather(*(s.abort("server_shutdown") for s in list(sessions)), return_exceptions=True)
+    await app.state.twin_service.shutdown()
+    twin.close()
     library.close()
     pigeon.close()
     pomodoro.close()
@@ -248,6 +267,9 @@ async def device_config(request: Request):
             "readerQuery": True,
             "bookSync": True,
             "knowledgeCards": False,
+            # Digital twin / v2 control channel: device state projection and
+            # allowlisted reading commands over /api/v1/twin/stream.
+            "digitalTwin": True,
         },
     }
 
@@ -603,7 +625,16 @@ async def voice_stream(websocket: WebSocket) -> None:
                 # that sends a different deviceId per session.start.
                 if device_id:
                     event.deviceId = device_id
-                session = VoiceSession(settings, send_json, event, on_finish)
+                command_handler = None
+                twin_service_obj = getattr(websocket.app.state, "twin_service", None)
+                if twin_service_obj is not None:
+                    async def _voice_command(dev_id: str, transcript: str, _svc=twin_service_obj) -> str | None:
+                        return await _svc.handle_voice_transcript(dev_id, transcript)
+
+                    command_handler = _voice_command
+                session = VoiceSession(
+                    settings, send_json, event, on_finish, command_handler=command_handler
+                )
                 app.state.sessions.add(session)
                 await session.handle_session_start()
                 continue
@@ -662,6 +693,269 @@ async def _outbound_writer(websocket: WebSocket, queue: asyncio.Queue[str]) -> N
     while True:
         frame = await queue.get()
         await websocket.send_text(frame)
+
+
+# --------------------------------------------------------------------------
+# digital-twin control channel (v2) + HTTP inspection/command surface
+# --------------------------------------------------------------------------
+
+
+def _twin_error_response(exc: TwinError) -> JSONResponse:
+    return JSONResponse(
+        status_code=exc.status,
+        content={
+            "ok": False,
+            "error": {"code": exc.code, "message": exc.message, "request_id": exc.request_id},
+            "command_id": exc.command_id,
+            "task_id": exc.task_id,
+        },
+    )
+
+
+def _twin_http_guard(request: Request, target_device_id: str) -> JSONResponse | None:
+    settings = get_settings()
+    authorization = request.headers.get("authorization")
+    try:
+        check_admin(settings, authorization)
+        return None
+    except ProtocolError:
+        pass
+    try:
+        device_id = check_device(
+            settings,
+            authorization,
+            request.headers.get("x-device-id"),
+            request.app.state.devices,
+        )
+    except ProtocolError as exc:
+        status = 401 if exc.code == ErrorCode.UNAUTHORIZED else 403
+        return JSONResponse(
+            status_code=status,
+            content={"ok": False, "error": {"code": exc.code.value, "message": str(exc), "request_id": ""}},
+        )
+    if target_device_id and device_id != target_device_id:
+        return JSONResponse(
+            status_code=403,
+            content={
+                "ok": False,
+                "error": {
+                    "code": "DEVICE_NOT_ALLOWED",
+                    "message": "device_id does not match the authenticated device",
+                    "request_id": "",
+                },
+            },
+        )
+    return None
+
+
+@app.websocket("/api/v1/twin/stream")
+async def twin_stream(websocket: WebSocket) -> None:
+    settings = get_settings()
+    service = websocket.app.state.twin_service
+    if service.connection_count >= settings.max_ws_connections:
+        metrics.ws_rejected_total.labels(reason="twin_connections").inc()
+        await websocket.accept()
+        await websocket.close(code=1013, reason=ErrorCode.SERVER_OVERLOADED.value)
+        return
+    try:
+        device_id = check_device(
+            settings,
+            websocket.headers.get("authorization"),
+            websocket.headers.get("x-device-id"),
+            websocket.app.state.devices,
+        )
+    except ProtocolError as exc:
+        log.warning("twin ws auth rejected", extra={"code": exc.code.value, "detail": exc.detail})
+        code = WS_CLOSE_UNAUTHORIZED if exc.code == ErrorCode.UNAUTHORIZED else WS_CLOSE_FORBIDDEN
+        await websocket.close(code=code, reason=exc.code.value)
+        return
+    proto_header = websocket.headers.get("x-control-protocol")
+    if proto_header is None or proto_header.strip() != str(control_protocol.CONTROL_PROTOCOL_VERSION):
+        log.warning("twin ws bad protocol header", extra={"deviceId": device_id})
+        await websocket.close(code=WS_CLOSE_PROTOCOL, reason="BAD_PROTOCOL")
+        return
+
+    await websocket.accept()
+    conn = await service.connect(device_id, websocket)
+    log.info("twin ws connected", extra={"deviceId": device_id})
+    try:
+        while True:
+            try:
+                message = await asyncio.wait_for(
+                    websocket.receive(), timeout=settings.twin_connection_idle_seconds
+                )
+            except asyncio.TimeoutError:
+                log.info("twin ws idle timeout", extra={"deviceId": device_id})
+                await conn.close(code=1000, reason="idle_timeout")
+                break
+            if message.get("type") == "websocket.disconnect":
+                break
+            if message.get("bytes") is not None:
+                conn.send_nowait(
+                    control_protocol.protocol_error_event("BAD_PROTOCOL", "binary frames are not supported")
+                )
+                continue
+            text = message.get("text")
+            if text is None:
+                continue
+            try:
+                event = control_protocol.parse_device_control_event(text)
+            except ControlProtocolError as exc:
+                log.warning(
+                    "twin ws bad frame",
+                    extra={"deviceId": device_id, "code": exc.code, "detail": exc.detail[:120]},
+                )
+                conn.send_nowait(control_protocol.protocol_error_event(exc.code, exc.detail))
+                continue
+            try:
+                await service.handle_event(device_id, event)
+            except TwinError as exc:
+                conn.send_nowait(control_protocol.protocol_error_event(exc.code, exc.message))
+            except Exception as exc:  # never kill the control link on a bad frame
+                log.error("twin ws event handling failed", extra={"deviceId": device_id, "error": type(exc).__name__})
+                conn.send_nowait(control_protocol.protocol_error_event("INTERNAL_ERROR", "event handling failed"))
+    except WebSocketDisconnect:
+        log.info("twin ws disconnected", extra={"deviceId": device_id})
+    finally:
+        await service.disconnect(device_id, conn)
+        await conn.stop()
+        log.info("twin ws closed", extra={"deviceId": device_id})
+
+
+@app.get("/api/v1/twin/{device_id}")
+async def twin_get_device(request: Request, device_id: str):
+    denied = _twin_http_guard(request, device_id)
+    if denied is not None:
+        return denied
+    record = request.app.state.twin_store.get_device(device_id)
+    if record is None:
+        return _twin_error_response(TwinError("DEVICE_NOT_FOUND", "device state unknown", status=404))
+    return JSONResponse(
+        content={
+            "ok": True,
+            **record,
+            "control_connected": request.app.state.twin_service.connected(device_id),
+        }
+    )
+
+
+@app.get("/api/v1/twin/{device_id}/commands")
+async def twin_list_commands(request: Request, device_id: str, limit: int = 50, status: str | None = None):
+    denied = _twin_http_guard(request, device_id)
+    if denied is not None:
+        return denied
+    commands = request.app.state.twin_store.list_commands(device_id, limit=limit, status=status)
+    return {"ok": True, "commands": commands}
+
+
+@app.get("/api/v1/twin/{device_id}/commands/{command_id}")
+async def twin_get_command(request: Request, device_id: str, command_id: str):
+    denied = _twin_http_guard(request, device_id)
+    if denied is not None:
+        return denied
+    record = request.app.state.twin_store.get_command(command_id)
+    if record is None or record["device_id"] != device_id:
+        return _twin_error_response(TwinError("UNKNOWN_COMMAND", "command not found", status=404, command_id=command_id))
+    return {"ok": True, **record}
+
+
+@app.get("/api/v1/twin/{device_id}/audit")
+async def twin_audit(request: Request, device_id: str, limit: int = 100):
+    denied = _twin_http_guard(request, device_id)
+    if denied is not None:
+        return denied
+    return {"ok": True, "entries": request.app.state.twin_store.list_audit(device_id, limit=limit)}
+
+
+class TwinCommandBody(BaseModel):
+    command_id: str | None = Field(None, max_length=64)
+    task_id: str = Field("", max_length=64)
+    request_id: str = Field("", max_length=64)
+    action: str = Field(..., min_length=1, max_length=64)
+    params: dict = Field(default_factory=dict)
+    expected_state_version: int | None = None
+    expires_in_ms: int | None = None
+    priority: str = "normal"
+    requires_confirmation: bool = False
+    confirmed: bool = False
+    actor: str = "api"
+    wait_ms: int = 0
+
+
+@app.post("/api/v1/twin/{device_id}/commands")
+async def twin_submit_command(request: Request, device_id: str, body: TwinCommandBody):
+    denied = _twin_http_guard(request, device_id)
+    if denied is not None:
+        return denied
+    try:
+        record = await request.app.state.twin_service.submit_command(
+            device_id,
+            body.action,
+            body.params,
+            command_id=body.command_id,
+            task_id=body.task_id,
+            request_id=body.request_id,
+            expected_state_version=body.expected_state_version,
+            expires_in_ms=body.expires_in_ms,
+            priority=body.priority,
+            requires_confirmation=body.requires_confirmation,
+            confirmed=body.confirmed,
+            actor=body.actor or "api",
+            wait_ms=body.wait_ms,
+        )
+    except TwinError as exc:
+        return _twin_error_response(exc)
+    return JSONResponse(status_code=200, content={"ok": True, **record})
+
+
+class TwinCancelBody(BaseModel):
+    command_id: str | None = Field(None, max_length=64)
+    task_id: str | None = Field(None, max_length=64)
+    reason: str = Field("user_cancel", max_length=64)
+
+
+@app.post("/api/v1/twin/{device_id}/cancel")
+async def twin_cancel(request: Request, device_id: str, body: TwinCancelBody | None = None):
+    denied = _twin_http_guard(request, device_id)
+    if denied is not None:
+        return denied
+    body = body or TwinCancelBody()
+    service = request.app.state.twin_service
+    store = request.app.state.twin_store
+    try:
+        if body.command_id:
+            updated = await service.cancel_command(device_id, body.command_id, body.reason)
+            return {"ok": True, **updated}
+        if body.task_id:
+            pending = [c for c in store.pending_commands(device_id) if c.get("task_id") == body.task_id]
+            results = []
+            for command in pending:
+                results.append(await service.cancel_command(device_id, command["command_id"], body.reason))
+        else:
+            results = await service.cancel_all_commands(device_id, body.reason)
+    except TwinError as exc:
+        return _twin_error_response(exc)
+    return {"ok": True, "cancelled": results, "count": len(results)}
+
+
+class TwinVoiceBody(BaseModel):
+    text: str = Field(..., min_length=1, max_length=256)
+
+
+@app.post("/api/v1/twin/{device_id}/voice")
+async def twin_simulate_voice(request: Request, device_id: str, body: TwinVoiceBody):
+    """Debug/test hook: run a transcript through the deterministic voice-command
+    fast path (parse_voice_command -> twin command -> device result reply) as if
+    it had just been produced by ASR. Lets the voice->twin->device loop be
+    verified without a microphone or a live ASR. Auth mirrors the other
+    /api/v1/twin HTTP endpoints (device token + matching X-Device-Id).
+    """
+    denied = _twin_http_guard(request, device_id)
+    if denied is not None:
+        return denied
+    service = request.app.state.twin_service
+    reply = await service.handle_voice_transcript(device_id, body.text.strip())
+    return {"ok": True, "matched": reply is not None, "reply": reply}
 
 
 # --------------------------------------------------------------------------

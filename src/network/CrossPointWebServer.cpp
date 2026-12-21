@@ -27,6 +27,10 @@
 #include "html/js/jszip_minJs.generated.h"
 #include "util/BookCacheUtils.h"
 
+// Defined in main.cpp: re-arms the digital-twin control connection after a
+// relay-config save, without needing a reboot.
+extern void reconfigureTwin();
+
 namespace {
 // Folders/files to hide from the web interface file browser
 // Note: Items starting with "." are automatically hidden
@@ -1622,6 +1626,7 @@ void CrossPointWebServer::handlePostCloudConfig() {
   LOG_INF("WEB", "Cloud config saved (relay=%s relayDeviceId=%s relayToken=%s)",
           cloud.relayUrl[0] != '\0' ? "set" : "unset", cloud.relayDeviceId[0] != '\0' ? "set" : "unset",
           cloud.relayToken[0] != '\0' ? "set" : "unset");
+  reconfigureTwin();
   server->send(200, "text/plain", "OK");
 }
 

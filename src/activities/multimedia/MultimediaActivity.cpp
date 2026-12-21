@@ -17,65 +17,21 @@
 
 #include "MappedInputManager.h"
 #include "activities/multimedia/MediaPlayerActivity.h"
+#include "activities/multimedia/MusicLibrary.h"
 #include "activities/network/WifiSelectionActivity.h"
 #include "activities/util/KeyboardEntryActivity.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
 
 namespace {
-constexpr const char* kMusicDir = "/music";
 constexpr const char* kRadioCountry = "CN";
-constexpr size_t kNameBufferSize = 128;
-
-bool hasMp3Extension(const char* name) {
-  const size_t len = strlen(name);
-  if (len < 4) return false;
-  const char* ext = name + len - 4;
-  return ext[0] == '.' && (ext[1] == 'm' || ext[1] == 'M') && (ext[2] == 'p' || ext[2] == 'P') && (ext[3] == '3');
-}
-
-std::string stemOf(const std::string& path) {
-  const size_t slash = path.find_last_of('/');
-  const std::string name = slash == std::string::npos ? path : path.substr(slash + 1);
-  const size_t dot = name.find_last_of('.');
-  return dot == std::string::npos ? name : name.substr(0, dot);
-}
 }  // namespace
 
 MultimediaActivity* MultimediaActivity::scanOwner = nullptr;
 
 void MultimediaActivity::loadTracks() {
-  tracks.clear();
   trackIndex = 0;
-
-  auto dir = Storage.open(kMusicDir);
-  if (!dir || !dir.isDirectory()) {
-    LOG_INF("MM", "no %s directory", kMusicDir);
-    return;
-  }
-  dir.rewindDirectory();
-
-  char name[kNameBufferSize];
-  // Reserve the ceiling: push_back growth would copy every path three times.
-  tracks.reserve(kMaxTracks);
-  for (auto file = dir.openNextFile(); file && static_cast<int>(tracks.size()) < kMaxTracks;
-       file = dir.openNextFile()) {
-    if (file.isDirectory()) {
-      continue;
-    }
-    const size_t nameLen = file.getName(name, sizeof(name));
-    if (nameLen == 0 || name[0] == '.' || !hasMp3Extension(name)) {
-      continue;
-    }
-    std::string path = kMusicDir;
-    path += '/';
-    path += name;
-    tracks.push_back(std::move(path));
-  }
-  dir.close();
-
-  std::sort(tracks.begin(), tracks.end());
-  LOG_INF("MM", "%u tracks in %s", static_cast<unsigned>(tracks.size()), kMusicDir);
+  MusicLibrary::loadTracks(tracks);
 }
 
 void MultimediaActivity::onEnter() {
@@ -85,12 +41,22 @@ void MultimediaActivity::onEnter() {
   tabInfos = {{tr(STR_MUSIC), true}, {tr(STR_RADIO), false}};
   loadTracks();
   loadFavorites();
+  autoPlayPending = false;
+  if (autoPlayTrack >= 0 && autoPlayTrack < static_cast<int>(tracks.size())) {
+    tab = Tab::Local;
+    tabCursor = 0;
+    focus = Focus::List;
+    trackIndex = autoPlayTrack;
+    autoPlayPending = true;
+  }
+  autoPlayTrack = -1;
   requestUpdate();
 }
 
 void MultimediaActivity::onExit() {
   Activity::onExit();
   scanOwner = nullptr;
+  autoPlayPending = false;
   tracks.clear();
   tracks.shrink_to_fit();
   searchQuery.clear();
@@ -151,11 +117,7 @@ void MultimediaActivity::openTrack() {
   }
   // Hand the whole playlist over so the player can go previous/next without
   // reaching back into this screen.
-  std::vector<MediaItem> playlist;
-  playlist.reserve(tracks.size());
-  for (const std::string& path : tracks) {
-    playlist.push_back({stemOf(path), path, /*stream=*/false});
-  }
+  std::vector<MediaItem> playlist = MusicLibrary::buildPlaylist(tracks);
   // Push, not replace: stopping playback lands back on the list.
   activityManager.pushActivity(
       std::make_unique<MediaPlayerActivity>(renderer, mappedInput, std::move(playlist), trackIndex));
@@ -469,6 +431,13 @@ void MultimediaActivity::moveRow(int delta) {
 }
 
 void MultimediaActivity::loop() {
+  // Deferred from onEnter so pushing the player happens from loop(), where
+  // screen transitions are safe.
+  if (autoPlayPending) {
+    autoPlayPending = false;
+    openTrack();
+    return;
+  }
   // The Wi-Fi page has popped; its result handler cannot push the keyboard
   // itself, so open it here on the next loop iteration.
   if (searchPendingKeyboard) {
@@ -651,7 +620,8 @@ void MultimediaActivity::render(RenderLock&&) {
     } else {
       GUI.drawList(
           renderer, Rect{0, contentTop, pageWidth, contentHeight}, count, selection,
-          [this](int index) { return stemOf(tracks[index]); }, nullptr, [](int) { return UIIcon::Media; });
+          [this](int index) { return MusicLibrary::stemOf(tracks[index]); }, nullptr,
+          [](int) { return UIIcon::Media; });
     }
   } else if (radioPane == RadioPane::Menu) {
     GUI.drawList(

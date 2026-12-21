@@ -1,9 +1,11 @@
 #pragma once
 
+#include <TwinHost.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 #include <freertos/task.h>
 
+#include <atomic>
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
@@ -49,7 +51,7 @@ enum class HomeMenuItem {
  *   rewire shared state (fonts, caches) while the stacked one has background work running
  * - onActivityResult is implemented via a callback instead of a separate method, for simplicity
  */
-class ActivityManager {
+class ActivityManager : public DeviceTwin::TwinHost {
   friend class RenderLock;
 
  protected:
@@ -64,6 +66,24 @@ class ActivityManager {
   std::unique_ptr<Activity> pendingActivity;
   enum class PendingAction { None, Push, Pop, Replace, ReplaceCurrent };
   PendingAction pendingAction = PendingAction::None;
+
+  // App-navigation / reader-menu / media.play twin commands received while
+  // the Voice overlay is active are deferred until the Voice screen closes,
+  // so the spoken reply can finish before the screen changes. A small FIFO
+  // preserves the order of a multi-step voice plan; one action is applied per
+  // loop iteration once no activity transition is pending.
+  struct PendingTwinAction {
+    char action[DeviceTwin::Limit::kAction + 1] = {};
+    char target[DeviceTwin::Limit::kUiTarget + 1] = {};
+    char item[DeviceTwin::Limit::kUiItem + 1] = {};
+    int32_t mediaIndex = 0;
+    int32_t index = 0;
+    bool hasItem = false;
+    bool hasIndex = false;
+  };
+  static constexpr size_t kMaxPendingTwinActions = 4;
+  PendingTwinAction pendingTwinActions[kMaxPendingTwinActions] = {};
+  size_t pendingTwinActionCount = 0;
 
   // Task to render and display the activity
   TaskHandle_t renderTaskHandle = nullptr;
@@ -81,6 +101,12 @@ class ActivityManager {
   // Whether to trigger a render after the current loop()
   // This variable must only be set by the main loop, to avoid race conditions
   bool requestedUpdate = false;
+
+  // Monotonic count of completed render frames, bumped by the render task
+  // while it still owns the render lock. DeviceTwin uses it to know a
+  // navigation's target page actually reached the panel before reporting
+  // success.
+  std::atomic<uint32_t> settledFrames_{0};
 
  public:
   explicit ActivityManager(GfxRenderer& renderer, MappedInputManager& mappedInput)
@@ -112,14 +138,15 @@ class ActivityManager {
   void goToReader(std::string path);
   void goToReview();
   void goToMarkets();
-  void goToCalendar();
+  bool goToCalendar();
   void goToReadingManagement();
   void goToWeRead();
   void goToVoice();
   void goToAiAssistant();
   // OnePage S3 only: every other target has no audio hardware, so the call is a
-  // no-op there and HomeActivity does not show the tile.
-  void goToMultimedia();
+  // no-op there (returns false) and HomeActivity does not show the tile.
+  // autoPlayTrack >= 0 opens Multimedia and starts that /music playlist entry.
+  bool goToMultimedia(int autoPlayTrack = -1);
   void goToPigeon();
   void goToSleep(bool fromTimeout = false);
   void goToBoot();
@@ -153,6 +180,19 @@ class ActivityManager {
 
   bool preventAutoSleep() const;
   bool suppressPowerSleep() const;
+  // Local wake word: the main loop may open the voice screen on top of the
+  // current activity. Rejected while another capture/repaint owns the loop or
+  // the current screen does not allow wake (voice, meeting, boot animation).
+  bool allowVoiceWake() const;
+  bool triggerWakeVoice();
+  // True while a push/pop/replace is queued for the next ActivityManager loop.
+  // The main loop uses this to defer MultiNet wake re-arm (model load ~245 ms)
+  // until the transition's target frame is entering, not blocking it.
+  bool hasPendingTransition() const { return pendingActivity != nullptr || pendingAction != PendingAction::None; }
+  // True while a live microphone capture would be disturbed by a repaint/dial
+  // (see Activity::preventAutoUpdate). The digital-twin loop skips its socket
+  // and state pump for the duration.
+  bool preventAutoUpdate() const;
   bool isReaderActivity() const;
   // True only when the *top* activity is a reader. isReaderActivity() also
   // reports true for anything stacked above a reader (dictionary, word card),
@@ -172,6 +212,46 @@ class ActivityManager {
   // True while a render job owns the rendering mutex (drawing + EPD refresh).
   // Used by the serial screenshot path to avoid dumping a half-drawn frame.
   bool isRendering() const;
+
+  // ── DeviceTwin::TwinHost ─────────────────────────────────────────────
+  // Implemented in ActivityManager.cpp. Only ever called from the main loop
+  // (the DeviceTwin service poll), never from a WebSocket callback or the
+  // render task.
+  void twinCollectState(DeviceTwin::StateData& state) override;
+  bool twinNavigate(const DeviceTwin::NavigationRequest& request) override;
+  bool twinOpenCalendar() override;
+  bool twinGoHome() override;
+  bool twinOpenAction(const char* action) override;
+  DeviceTwin::MediaPlayStatus twinMediaPlay(int index, DeviceTwin::MediaPlayInfo& info) override;
+  DeviceTwin::NavigationPoll twinPollNavigation(const DeviceTwin::NavigationRequest& request,
+                                                uint32_t settledFrames) override;
+  void twinCancelNavigation() override;
+  bool twinStopPlayback() override;
+  uint32_t twinSettledFrames() const override { return settledFrames_.load(std::memory_order_relaxed); }
+
+  // ── DeviceTwin::TwinHost ui/settings hooks ───────────────────────────
+  bool twinUiInfo(DeviceTwin::UiInfo& info) override;
+  DeviceTwin::UiActionStatus twinUiList(int32_t page, int32_t count, DeviceTwin::UiListPage& out) override;
+  DeviceTwin::UiActionStatus twinUiOpen(const char* target) override;
+  DeviceTwin::UiActionStatus twinUiSelect(const char* item, bool hasItem, int32_t index, bool hasIndex) override;
+  DeviceTwin::UiActionStatus twinUiBack() override;
+  DeviceTwin::SettingStatus twinSettingsList(const char* category, int32_t page, int32_t count,
+                                             DeviceTwin::SettingListPage& out) override;
+  DeviceTwin::SettingStatus twinSettingsGet(const char* key, DeviceTwin::SettingDetailInfo& out) override;
+  DeviceTwin::SettingStatus twinSettingsSet(const char* key, const DeviceTwin::SettingValueRef& value,
+                                            DeviceTwin::SettingDetailInfo& out, bool& changed) override;
+
+ private:
+  // While the Voice overlay sits on top, twin state and navigation refer to the
+  // activity underneath it (the reader or whatever screen the user was on).
+  Activity* twinNavTarget() const;
+  bool enqueueTwinAction(const char* action, int32_t mediaIndex = 0);
+  bool enqueueTwinUiAction(const char* action, const char* target, const char* item, int32_t index, bool hasItem,
+                           bool hasIndex);
+  bool applyTwinOpenAction(const char* action, int32_t mediaIndex = 0);
+  DeviceTwin::UiActionStatus applyUiOpenTargetNow(const char* target);
+  DeviceTwin::UiActionStatus applyUiSelectNow(const char* item, bool hasItem, int32_t index, bool hasIndex);
+  DeviceTwin::UiActionStatus applyUiBackNow();
 };
 
 extern ActivityManager activityManager;  // singleton, to be defined in main.cpp

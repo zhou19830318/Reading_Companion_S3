@@ -183,6 +183,7 @@ class EpubReaderActivity final : public Activity {
   // Jump to a percentage of the book (0-100), mapping it to spine and page.
   void jumpToPercent(int percent);
   void onReaderMenuConfirm(EpubReaderMenuActivity::MenuAction action);
+  void openReaderMenu();
   // Returns true if sync acted (launched, or surfaced a save error); false if it was a no-op
   // because no KOReader credentials are stored.
   bool launchKOReaderSync();
@@ -246,8 +247,22 @@ class EpubReaderActivity final : public Activity {
   void render(RenderLock&& lock) override;
   bool preventAutoSleep() override;
   bool isReaderActivity() const override { return true; }
+  // Read-aloud owns the TTS task and the speaker; the wake-word model must
+  // stay unloaded while it runs (the detector re-arms when playback stops).
+  bool allowVoiceWake() const override { return !readAloudActive_.load(std::memory_order_relaxed); }
   ScreenshotInfo getScreenshotInfo() const override;
   CrossPointPosition getCurrentPosition() const;
+
+  // ── digital-twin hooks ──────────────────────────────────────────────
+  // Authoritative reader state (screen/book/chapter/page/progress/anchor) and
+  // main-loop navigation/stop. All invoked from the DeviceTwin service poll.
+  void twinCollectState(DeviceTwin::StateData& state) override;
+  bool twinNavigate(const DeviceTwin::NavigationRequest& request) override;
+  DeviceTwin::NavigationPoll twinPollNavigation(const DeviceTwin::NavigationRequest& request,
+                                                uint32_t settledFrames) const override;
+  bool twinStopPlayback() override;
+  bool twinCanOpenReaderAction(const char* action) const override;
+  bool twinOpenReaderAction(const char* action) override;
 
   // Arms the voice-note mode for the next VoiceActivity launch (M2/AI-02):
   // captures the note file base name and the current spine/page position now,
@@ -376,4 +391,22 @@ class EpubReaderActivity final : public Activity {
   size_t readAloudTextCap_ = 0;
   std::unique_ptr<VoiceRelay::TtsPlayer> readAloudPlayer_;
   TaskHandle_t readAloudTask_ = nullptr;
+
+  // ── digital-twin state cache ────────────────────────────────────────
+  // Book identity is resolved from a sidecar read once per session; the twin
+  // state collector runs on the main loop, so it must not re-read the SD card
+  // (or hash) on every poll.
+  std::string twinBookId_;
+  bool twinBookIdResolved_ = false;
+  // Chapter metadata/progress cache: the collector runs every 200 ms on the
+  // main loop and had been doing repeated SD spine/TOC lookups each time.
+  const Epub* twinCacheEpub_ = nullptr;
+  bool twinBookSizeValid_ = false;
+  size_t twinBookSize_ = 0;
+  int twinCacheSpine_ = -1;
+  bool twinChapterValid_ = false;
+  int twinTocIndex_ = -1;
+  std::string twinChapterTitle_;
+  size_t twinChapterStart_ = 0;
+  size_t twinChapterSize_ = 0;
 };

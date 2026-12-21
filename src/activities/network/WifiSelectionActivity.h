@@ -45,6 +45,12 @@ enum class WifiSelectionState {
  * The onComplete callback receives true if connected successfully, false if cancelled.
  */
 class WifiSelectionActivity final : public Activity {
+ public:
+  // Voice capture may be waiting behind this screen for Wi-Fi; do not let the
+  // wake task open another voice screen on top of it.
+  bool allowVoiceWake() const override { return false; }
+
+ private:
   ButtonNavigator buttonNavigator;
 
   WifiSelectionState state = WifiSelectionState::SCANNING;

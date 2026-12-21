@@ -1,12 +1,16 @@
 #include "ActivityManager.h"
 
+#include <BoardFeatures.h>
 #include <FontCacheManager.h>
 #include <HalPowerManager.h>
 #include <Logging.h>
 #include <Memory.h>
+#include <WiFi.h>
 #include <esp_task_wdt.h>
 
 #include <algorithm>
+#include <cstdio>
+#include <cstring>
 
 #include "OpdsServerStore.h"
 #include "PreIndexer.h"
@@ -26,9 +30,11 @@
 #include "weread/WeReadActivity.h"
 #if defined(ONEPAGE_S3)
 #include "multimedia/MultimediaActivity.h"
+#include "multimedia/MusicLibrary.h"
 #endif
 #include "network/CrossPointWebServerActivity.h"
 #include "pigeon/PigeonDeviceListActivity.h"
+#include "TwinSettings.h"
 #include "reader/ReaderActivity.h"
 #include "settings/OpdsServerListActivity.h"
 #include "settings/SettingsActivity.h"
@@ -74,6 +80,10 @@ void ActivityManager::renderTaskLoop() {
       HalPowerManager::Lock powerLock;  // Ensure we don't go into low-power mode while rendering
       LOG_DBG("RND", "rendering '%s'", currentActivity->name.c_str());
       currentActivity->render(std::move(lock));
+      // The render lock is still held here, so bump the settled-frame counter
+      // before any other task can observe the new frame. DeviceTwin uses this
+      // to confirm a navigation's target page actually reached the panel.
+      settledFrames_.fetch_add(1, std::memory_order_relaxed);
       // Every input path (physical key, injected key, tilt/auto page turn,
       // menus) ends in a render job whose panel push is done by now. Announce
       // the settled frame while the render lock is still held: the web bridge
@@ -101,9 +111,18 @@ void ActivityManager::loop() {
     currentActivity->loop();
   }
 
+  // A transition handled in this iteration may have entered an activity whose
+  // first loop() pushes another one (MultimediaActivity with autoPlayTrack ->
+  // MediaPlayerActivity). Do not drain the deferred twin FIFO in the same
+  // iteration as that transition, or the next deferred action (e.g. go_home)
+  // replaces the middle activity before its first loop() runs and its push then
+  // collides with the pending replacement.
+  bool transitioned = false;
+
   while (pendingAction != PendingAction::None) {
     if (pendingAction == PendingAction::Pop) {
       RenderLock lock;
+      transitioned = true;
 
       if (!currentActivity) {
         // Should never happen in practice
@@ -156,6 +175,7 @@ void ActivityManager::loop() {
     } else if (pendingActivity) {
       // Current activity has requested a new activity to be launched
       RenderLock lock;
+      transitioned = true;
 
       if (pendingAction == PendingAction::Replace) {
         // Destroy the current activity
@@ -197,11 +217,41 @@ void ActivityManager::loop() {
     }
   }
 
+  // Deferred twin navigation/menu/media commands: run one per loop iteration
+  // once the Voice screen (and its spoken reply) has closed, no transition is
+  // pending, and the screen underneath is active again.
+  if (!transitioned && pendingTwinActionCount > 0 && currentActivity != nullptr &&
+      currentActivity->name != "Voice" && pendingAction == PendingAction::None && !pendingActivity) {
+    PendingTwinAction pending = pendingTwinActions[0];
+    for (size_t i = 1; i < pendingTwinActionCount; ++i) {
+      pendingTwinActions[i - 1] = pendingTwinActions[i];
+    }
+    --pendingTwinActionCount;
+    pendingTwinActions[pendingTwinActionCount] = PendingTwinAction{};
+    bool ok = false;
+    if (std::strcmp(pending.action, "ui.open") == 0) {
+      ok = applyUiOpenTargetNow(pending.target) == DeviceTwin::UiActionStatus::Ok;
+    } else if (std::strcmp(pending.action, "ui.select") == 0) {
+      ok = applyUiSelectNow(pending.item, pending.hasItem, pending.index, pending.hasIndex) ==
+           DeviceTwin::UiActionStatus::Ok;
+    } else if (std::strcmp(pending.action, "ui.back") == 0) {
+      ok = applyUiBackNow() == DeviceTwin::UiActionStatus::Ok;
+    } else {
+      ok = applyTwinOpenAction(pending.action, pending.mediaIndex);
+    }
+    if (!ok) {
+      LOG_ERR("TWIN", "deferred action unavailable: %s", pending.action);
+    }
+  }
+
   if (requestedUpdate) {
     requestedUpdate = false;
-    // Using direct notification to signal the render task to update
-    // Increment counter so multiple rapid calls won't be lost
-    if (renderTaskHandle) {
+    // Never paint the outgoing activity when a pending transition already
+    // replaces/pushes/pops it: a deferred twin action may have just torn down
+    // state (e.g. delete_cache) that the stale render would touch.
+    if (renderTaskHandle && pendingAction == PendingAction::None && !pendingActivity) {
+      // Using direct notification to signal the render task to update
+      // Increment counter so multiple rapid calls won't be lost
       xTaskNotify(renderTaskHandle, 1, eIncrement);
     }
   }
@@ -275,13 +325,14 @@ void ActivityManager::goToReader(std::string path) {
 
 void ActivityManager::goToReview() { replaceActivity(std::make_unique<ReviewActivity>(renderer, mappedInput)); }
 
-void ActivityManager::goToCalendar() {
+bool ActivityManager::goToCalendar() {
   auto activity = makeUniqueNoThrow<CalendarActivity>(renderer, mappedInput);
   if (!activity) {
     LOG_ERR("CAL", "OOM: activity");
-    return;
+    return false;
   }
   replaceActivity(std::move(activity));
+  return true;
 }
 
 void ActivityManager::goToReadingManagement() {
@@ -315,16 +366,19 @@ void ActivityManager::goToVoice() { replaceActivity(std::make_unique<VoiceActivi
 
 void ActivityManager::goToAiAssistant() { replaceActivity(std::make_unique<AiHubActivity>(renderer, mappedInput)); }
 
-void ActivityManager::goToMultimedia() {
+bool ActivityManager::goToMultimedia(int autoPlayTrack) {
 #if defined(ONEPAGE_S3)
-  auto activity = makeUniqueNoThrow<MultimediaActivity>(renderer, mappedInput);
+  auto activity = makeUniqueNoThrow<MultimediaActivity>(renderer, mappedInput, autoPlayTrack);
   if (!activity) {
     LOG_ERR("MM", "OOM: activity");
-    return;
+    return false;
   }
   replaceActivity(std::move(activity));
+  return true;
 #else
+  (void)autoPlayTrack;
   LOG_INF("MM", "multimedia is OnePage S3 only");
+  return false;
 #endif
 }
 
@@ -351,9 +405,7 @@ size_t ActivityManager::injectAudioChunk(const int16_t* pcm, size_t samples) {
   return accepted > 0 ? accepted : MeetingActivity::injectAudioChunk(pcm, samples);
 }
 
-bool ActivityManager::injectAudioEnd() {
-  return VoiceActivity::injectAudioEnd() || MeetingActivity::injectAudioEnd();
-}
+bool ActivityManager::injectAudioEnd() { return VoiceActivity::injectAudioEnd() || MeetingActivity::injectAudioEnd(); }
 
 void ActivityManager::goToSleep(bool fromTimeout) {
   replaceActivity(std::make_unique<SleepActivity>(renderer, mappedInput, fromTimeout));
@@ -429,6 +481,30 @@ bool ActivityManager::preventAutoSleep() const { return currentActivity && curre
 
 bool ActivityManager::suppressPowerSleep() const { return currentActivity && currentActivity->suppressPowerSleep(); }
 
+bool ActivityManager::allowVoiceWake() const {
+  return currentActivity != nullptr && currentActivity->allowVoiceWake() && currentActivity->isBootAnimationComplete();
+}
+
+bool ActivityManager::triggerWakeVoice() {
+  if (!allowVoiceWake() || preventAutoUpdate()) return false;
+  if (pendingActivity || pendingAction != PendingAction::None) return false;
+  auto voice = makeUniqueNoThrow<VoiceActivity>(renderer, mappedInput);
+  if (!voice) {
+    LOG_ERR("WAKE", "OOM: wake voice activity");
+    return false;
+  }
+  // Pushing keeps the reader/home screen on the stack; Back or auto-exit
+  // returns to it. The capture starts on the first loop tick, no key needed.
+  // An overlay keeps the current screen in the framebuffer and draws only a
+  // small REC / done indicator on top of it.
+  voice->setOverlayMode(true);
+  voice->setAutoStartCapture(true);
+  pushActivity(std::move(voice));
+  return true;
+}
+
+bool ActivityManager::preventAutoUpdate() const { return currentActivity && currentActivity->preventAutoUpdate(); }
+
 bool ActivityManager::isReaderActivity() const {
   return std::any_of(stackActivities.begin(), stackActivities.end(),
                      [](const auto& activity) { return activity->isReaderActivity(); }) ||
@@ -448,6 +524,487 @@ ScreenshotInfo ActivityManager::getScreenshotInfo() const {
 
 bool ActivityManager::isRendering() const {
   return renderingMutex != nullptr && xSemaphoreGetMutexHolder(renderingMutex) != nullptr;
+}
+
+namespace {
+// Maps a current activity's class name to the twin `reader.screen` token. Only
+// the readers matter for executor preconditions ("reader"), but the other
+// values keep the projection human-readable and match the design doc.
+const char* twinScreenForActivity(const char* name) {
+  if (name == nullptr || name[0] == '\0') return "unknown";
+  if (std::strcmp(name, "EpubReader") == 0 || std::strcmp(name, "TxtReader") == 0) return "reader";
+  if (std::strcmp(name, "EpubReaderMenu") == 0) return "reader_menu";
+  if (std::strcmp(name, "Voice") == 0) return "voice";
+  if (std::strcmp(name, "Calendar") == 0) return "calendar";
+  if (std::strcmp(name, "Home") == 0) return "home";
+  if (std::strcmp(name, "Settings") == 0) return "settings";
+  if (std::strcmp(name, "FileBrowser") == 0 || std::strcmp(name, "OpdsBookBrowser") == 0 ||
+      std::strcmp(name, "OpdsServerList") == 0 || std::strcmp(name, "OpdsSettings") == 0) {
+    return "files";
+  }
+  if (std::strcmp(name, "RecentBooks") == 0) return "recents";
+  if (std::strcmp(name, "Review") == 0) return "review";
+  if (std::strcmp(name, "ReadingManagement") == 0 || std::strcmp(name, "ReadingStats") == 0 ||
+      std::strcmp(name, "ReadingPlans") == 0 || std::strcmp(name, "ReadingPlanEdit") == 0 ||
+      std::strcmp(name, "FreeTimeList") == 0 || std::strcmp(name, "FreeTimeEdit") == 0) {
+    return "management";
+  }
+  if (std::strcmp(name, "WeRead") == 0) return "weread";
+  if (std::strcmp(name, "Markets") == 0) return "markets";
+  if (std::strcmp(name, "AiHub") == 0) return "ai";
+  if (std::strcmp(name, "AiImage") == 0) return "ai_image";
+  if (std::strcmp(name, "Meeting") == 0) return "meeting";
+  if (std::strcmp(name, "Multimedia") == 0) return "multimedia";
+  if (std::strcmp(name, "MediaPlayer") == 0) return "media_player";
+  if (std::strcmp(name, "CrossPointWebServer") == 0) return "transfer";
+  if (std::strcmp(name, "PigeonDevices") == 0 || std::strcmp(name, "PigeonConversation") == 0) return "pigeon";
+  if (std::strcmp(name, "Boot") == 0) return "boot";
+  if (std::strcmp(name, "Sleep") == 0) return "sleep";
+  return "other";
+}
+
+enum class UiOpenKind : uint8_t {
+  Unknown,
+  Invalid,
+  Home,
+  Settings,
+  SettingsTab,
+  Files,
+  Recents,
+  Review,
+  Calendar,
+  Management,
+  WeRead,
+  Markets,
+  Ai,
+  Voice,
+  Multimedia,
+  Transfer,
+  Pigeon,
+  ReaderMenu,
+};
+
+struct UiOpenSpec {
+  UiOpenKind kind = UiOpenKind::Unknown;
+  int category = -1;
+};
+
+UiOpenSpec parseUiOpenTarget(const char* target) {
+  UiOpenSpec spec;
+  if (target == nullptr || target[0] == '\0') {
+    spec.kind = UiOpenKind::Invalid;
+    return spec;
+  }
+  auto eq = [target](const char* value) { return std::strcmp(target, value) == 0; };
+  if (eq("home") || eq("go_home") || eq("app.go_home")) {
+    spec.kind = UiOpenKind::Home;
+  } else if (eq("settings") || eq("app.open_settings")) {
+    spec.kind = UiOpenKind::Settings;
+  } else if (std::strncmp(target, "settings.", 9) == 0 || std::strncmp(target, "settings:", 9) == 0) {
+    const int category = TwinSettings::deviceCategoryIndex(target + 9);
+    if (category < 0) {
+      spec.kind = UiOpenKind::Invalid;
+    } else {
+      spec.kind = UiOpenKind::SettingsTab;
+      spec.category = category;
+    }
+  } else if (eq("files") || eq("file_browser") || eq("browse_files") || eq("app.open_files")) {
+    spec.kind = UiOpenKind::Files;
+  } else if (eq("recents") || eq("recent_books") || eq("app.open_recents")) {
+    spec.kind = UiOpenKind::Recents;
+  } else if (eq("review") || eq("review_today") || eq("vocabulary") || eq("app.open_review")) {
+    spec.kind = UiOpenKind::Review;
+  } else if (eq("calendar") || eq("app.open_calendar")) {
+    spec.kind = UiOpenKind::Calendar;
+  } else if (eq("management") || eq("reading_management") || eq("app.open_management")) {
+    spec.kind = UiOpenKind::Management;
+  } else if (eq("weread") || eq("app.open_weread")) {
+    spec.kind = UiOpenKind::WeRead;
+  } else if (eq("markets") || eq("app.open_markets")) {
+    spec.kind = UiOpenKind::Markets;
+  } else if (eq("ai") || eq("ai_hub") || eq("ai_assistant") || eq("app.open_ai")) {
+    spec.kind = UiOpenKind::Ai;
+  } else if (eq("voice") || eq("app.open_voice")) {
+    spec.kind = UiOpenKind::Voice;
+  } else if (eq("multimedia") || eq("app.open_multimedia")) {
+    spec.kind = UiOpenKind::Multimedia;
+  } else if (eq("transfer") || eq("file_transfer") || eq("app.open_transfer")) {
+    spec.kind = UiOpenKind::Transfer;
+  } else if (eq("pigeon") || eq("app.open_pigeon")) {
+    spec.kind = UiOpenKind::Pigeon;
+  } else if (eq("reader_menu") || eq("reader.menu")) {
+    spec.kind = UiOpenKind::ReaderMenu;
+  }
+  return spec;
+}
+}  // namespace
+
+void ActivityManager::twinCollectState(DeviceTwin::StateData& state) {
+  DeviceTwin::copyUtf8(state.device.firmwareVersion, sizeof(state.device.firmwareVersion), CROSSPOINT_VERSION);
+#if defined(ONEPAGE_S3)
+  DeviceTwin::copyAscii(state.device.board, sizeof(state.device.board), "ONEPAGE_S3");
+#elif defined(ONEPAGE_C61)
+  DeviceTwin::copyAscii(state.device.board, sizeof(state.device.board), "ONEPAGE_C61");
+#else
+  DeviceTwin::copyAscii(state.device.board, sizeof(state.device.board), "ESP32");
+#endif
+
+  // Never fabricate a Wi-Fi connection: the twin connection only exists while
+  // the radio is already up, and we report what the stack says right now.
+  DeviceTwin::copyAscii(state.device.wifi, sizeof(state.device.wifi),
+                        WiFi.status() == WL_CONNECTED ? "connected" : "disconnected");
+
+  state.device.batteryPercent = static_cast<int>(powerManager.getBatteryPercentage());
+  DeviceTwin::copyAscii(state.device.audioState, sizeof(state.device.audioState), "idle");
+
+  // Constant device capabilities. `tts` reflects the board's speaker.
+  state.setCapability("voice_wake", false);
+  state.setCapability("local_cancel", true);
+  state.setCapability("tts", BOARD_HAS_SPEAKER != 0);
+  state.setCapability("reader_navigation", true);
+  state.setCapability("passage_query", true);
+
+  if (currentActivity) {
+    // When the Voice overlay is on top, the projection describes the screen
+    // underneath (reader/home/...) plus the overlay's audio state. Otherwise
+    // the relay would reject reader commands while the overlay is open.
+    Activity* base = twinNavTarget();
+    if (base != nullptr && base != currentActivity.get()) {
+      DeviceTwin::copyAscii(state.reader.screen, sizeof(state.reader.screen),
+                            twinScreenForActivity(base->name.c_str()));
+      base->twinCollectState(state);
+      currentActivity->twinCollectState(state);
+    } else {
+      DeviceTwin::copyAscii(state.reader.screen, sizeof(state.reader.screen),
+                            twinScreenForActivity(currentActivity->name.c_str()));
+      currentActivity->twinCollectState(state);
+    }
+  } else {
+    DeviceTwin::copyAscii(state.reader.screen, sizeof(state.reader.screen), "unknown");
+  }
+
+  state.ui = DeviceTwin::UiInfo{};
+  state.settings = DeviceTwin::SettingsInfo{};
+  Activity* uiBase = twinNavTarget();
+  if (uiBase != nullptr) {
+    twinUiInfo(state.ui);
+    uiBase->twinSettingsInfo(state.settings);
+  } else {
+    DeviceTwin::copyAscii(state.ui.screen, sizeof(state.ui.screen), "unknown");
+  }
+}
+
+Activity* ActivityManager::twinNavTarget() const {
+  if (currentActivity == nullptr) return nullptr;
+  if (currentActivity->name == "Voice" && !stackActivities.empty()) return stackActivities.back().get();
+  return currentActivity.get();
+}
+
+bool ActivityManager::twinNavigate(const DeviceTwin::NavigationRequest& request) {
+  Activity* target = twinNavTarget();
+  return target != nullptr && target->twinNavigate(request);
+}
+
+DeviceTwin::NavigationPoll ActivityManager::twinPollNavigation(const DeviceTwin::NavigationRequest& request,
+                                                               uint32_t settledFrames) {
+  Activity* target = twinNavTarget();
+  if (target == nullptr) return DeviceTwin::NavigationPoll::Failed;
+  return target->twinPollNavigation(request, settledFrames);
+}
+
+void ActivityManager::twinCancelNavigation() {
+  Activity* target = twinNavTarget();
+  if (target != nullptr) target->twinCancelNavigation();
+}
+
+bool ActivityManager::twinOpenCalendar() { return twinOpenAction("app.open_calendar"); }
+
+bool ActivityManager::twinGoHome() { return twinOpenAction("app.go_home"); }
+
+bool ActivityManager::enqueueTwinAction(const char* action, int32_t mediaIndex) {
+  if (action == nullptr || action[0] == '\0') return false;
+  if (pendingTwinActionCount >= kMaxPendingTwinActions) return false;
+  PendingTwinAction& slot = pendingTwinActions[pendingTwinActionCount++];
+  slot = PendingTwinAction{};
+  std::snprintf(slot.action, sizeof(slot.action), "%s", action);
+  slot.mediaIndex = mediaIndex;
+  return true;
+}
+
+bool ActivityManager::enqueueTwinUiAction(const char* action, const char* target, const char* item, int32_t index,
+                                          bool hasItem, bool hasIndex) {
+  if (action == nullptr || action[0] == '\0') return false;
+  if (pendingTwinActionCount >= kMaxPendingTwinActions) return false;
+  PendingTwinAction& slot = pendingTwinActions[pendingTwinActionCount++];
+  slot = PendingTwinAction{};
+  std::snprintf(slot.action, sizeof(slot.action), "%s", action);
+  DeviceTwin::copyUtf8(slot.target, sizeof(slot.target), target != nullptr ? target : "");
+  DeviceTwin::copyUtf8(slot.item, sizeof(slot.item), item != nullptr ? item : "");
+  slot.index = index;
+  slot.hasItem = hasItem;
+  slot.hasIndex = hasIndex;
+  return true;
+}
+
+bool ActivityManager::twinOpenAction(const char* action) {
+  if (action == nullptr || action[0] == '\0') return false;
+  const bool readerAction = std::strncmp(action, "reader.", 7) == 0;
+  if (currentActivity != nullptr && currentActivity->name == "Voice") {
+    // Reader operations need the reader underneath the overlay; reject before
+    // deferring when there is no EPUB reader on the stack.
+    if (readerAction) {
+      Activity* target = twinNavTarget();
+      if (target == nullptr || target->name != "EpubReader") return false;
+      if (!target->twinCanOpenReaderAction(action)) return false;
+    }
+    return enqueueTwinAction(action);
+  }
+  return applyTwinOpenAction(action);
+}
+
+DeviceTwin::MediaPlayStatus ActivityManager::twinMediaPlay(int index, DeviceTwin::MediaPlayInfo& info) {
+  info = DeviceTwin::MediaPlayInfo{};
+  info.trackIndex = static_cast<int32_t>(index);
+#if defined(ONEPAGE_S3)
+  std::vector<std::string> tracks;
+  MusicLibrary::loadTracks(tracks);
+  info.hasTrackCount = true;
+  info.trackCount = static_cast<int32_t>(tracks.size());
+  if (tracks.empty()) return DeviceTwin::MediaPlayStatus::NotAvailable;
+  if (index < 0 || index >= static_cast<int>(tracks.size())) return DeviceTwin::MediaPlayStatus::OutOfRange;
+  DeviceTwin::copyUtf8(info.trackTitle, sizeof(info.trackTitle), MusicLibrary::stemOf(tracks[index]).c_str());
+  if (currentActivity != nullptr && currentActivity->name == "Voice") {
+    if (!enqueueTwinAction("media.play", index)) return DeviceTwin::MediaPlayStatus::NotAvailable;
+  } else {
+    if (!goToMultimedia(index)) return DeviceTwin::MediaPlayStatus::NotAvailable;
+  }
+  return DeviceTwin::MediaPlayStatus::Ok;
+#else
+  return DeviceTwin::MediaPlayStatus::NotAvailable;
+#endif
+}
+
+bool ActivityManager::applyTwinOpenAction(const char* action, int32_t mediaIndex) {
+  if (std::strcmp(action, "app.open_calendar") == 0) return goToCalendar();
+  if (std::strcmp(action, "app.go_home") == 0) {
+    goHome();
+    return true;
+  }
+  if (std::strcmp(action, "media.play") == 0) return goToMultimedia(mediaIndex);
+  if (std::strncmp(action, "reader.", 7) == 0) {
+    Activity* target = twinNavTarget();
+    if (target == nullptr || target->name != "EpubReader") return false;
+    return target->twinOpenReaderAction(action);
+  }
+  if (std::strcmp(action, "app.open_settings") == 0) {
+    goToSettings();
+  } else if (std::strcmp(action, "app.open_files") == 0) {
+    goToFileBrowser();
+  } else if (std::strcmp(action, "app.open_recents") == 0) {
+    goToRecentBooks();
+  } else if (std::strcmp(action, "app.open_review") == 0) {
+    // The Reader menu's "生字词" pushes the review screen on top of the
+    // reader (EpubReaderActivity::onReaderMenuConfirm) so Back returns to the
+    // same page. Keep that stack when the voice action arrives during reading;
+    // from Home or any other screen replace as before.
+    Activity* target = twinNavTarget();
+    if (target != nullptr && target->name == "EpubReader") {
+      pushActivity(std::make_unique<ReviewActivity>(renderer, mappedInput));
+    } else {
+      goToReview();
+    }
+  } else if (std::strcmp(action, "app.open_management") == 0) {
+    goToReadingManagement();
+  } else if (std::strcmp(action, "app.open_weread") == 0) {
+    goToWeRead();
+  } else if (std::strcmp(action, "app.open_markets") == 0) {
+    goToMarkets();
+  } else if (std::strcmp(action, "app.open_ai") == 0) {
+    goToAiAssistant();
+  } else if (std::strcmp(action, "app.open_voice") == 0) {
+    goToVoice();
+  } else if (std::strcmp(action, "app.open_multimedia") == 0) {
+    return goToMultimedia();
+  } else if (std::strcmp(action, "app.open_transfer") == 0) {
+    goToFileTransfer();
+  } else if (std::strcmp(action, "app.open_pigeon") == 0) {
+    goToPigeon();
+  } else {
+    return false;
+  }
+  return true;
+}
+
+bool ActivityManager::twinStopPlayback() {
+  if (currentActivity != nullptr && currentActivity->twinStopPlayback()) return true;
+  if (currentActivity != nullptr && currentActivity->name == "Voice" && !stackActivities.empty()) {
+    return stackActivities.back()->twinStopPlayback();
+  }
+  return false;
+}
+
+// ── Digital-twin ui/settings hooks ─────────────────────────────────────────
+
+bool ActivityManager::twinUiInfo(DeviceTwin::UiInfo& info) {
+  Activity* target = twinNavTarget();
+  if (target == nullptr) return false;
+  info = DeviceTwin::UiInfo{};
+  if (!target->twinUiInfo(info)) {
+    info = DeviceTwin::UiInfo{};
+  }
+  DeviceTwin::copyAscii(info.screen, sizeof(info.screen), twinScreenForActivity(target->name.c_str()));
+  return true;
+}
+
+DeviceTwin::UiActionStatus ActivityManager::twinUiList(int32_t page, int32_t count, DeviceTwin::UiListPage& out) {
+  Activity* target = twinNavTarget();
+  if (target == nullptr) return DeviceTwin::UiActionStatus::NotAvailable;
+  return target->twinUiList(page, count, out);
+}
+
+DeviceTwin::UiActionStatus ActivityManager::twinUiOpen(const char* target) {
+  if (target == nullptr || target[0] == '\0') return DeviceTwin::UiActionStatus::InvalidParams;
+  Activity* nav = twinNavTarget();
+  if (nav != nullptr) {
+    const DeviceTwin::UiActionStatus local = nav->twinUiOpenTarget(target);
+    if (local == DeviceTwin::UiActionStatus::Ok || local == DeviceTwin::UiActionStatus::InvalidParams) return local;
+  }
+  const UiOpenSpec spec = parseUiOpenTarget(target);
+  if (spec.kind == UiOpenKind::Invalid) return DeviceTwin::UiActionStatus::InvalidParams;
+  if (spec.kind == UiOpenKind::Unknown) return DeviceTwin::UiActionStatus::NotAvailable;
+  if (currentActivity != nullptr && currentActivity->name == "Voice") {
+    if (!enqueueTwinUiAction("ui.open", target, nullptr, 0, false, false)) {
+      return DeviceTwin::UiActionStatus::NotAvailable;
+    }
+    return DeviceTwin::UiActionStatus::Ok;
+  }
+  return applyUiOpenTargetNow(target);
+}
+
+DeviceTwin::UiActionStatus ActivityManager::applyUiOpenTargetNow(const char* target) {
+  const UiOpenSpec spec = parseUiOpenTarget(target);
+  if (spec.kind == UiOpenKind::Invalid) return DeviceTwin::UiActionStatus::InvalidParams;
+  if (spec.kind == UiOpenKind::Unknown) return DeviceTwin::UiActionStatus::NotAvailable;
+  switch (spec.kind) {
+    case UiOpenKind::Home:
+      if (currentActivity != nullptr && currentActivity->name == "Home" && !pendingActivity &&
+          pendingAction == PendingAction::None) {
+        return DeviceTwin::UiActionStatus::Ok;
+      }
+      goHome();
+      return DeviceTwin::UiActionStatus::Ok;
+    case UiOpenKind::Settings:
+      replaceActivity(std::make_unique<SettingsActivity>(renderer, mappedInput));
+      return DeviceTwin::UiActionStatus::Ok;
+    case UiOpenKind::SettingsTab:
+      replaceActivity(std::make_unique<SettingsActivity>(renderer, mappedInput, false, spec.category));
+      return DeviceTwin::UiActionStatus::Ok;
+    case UiOpenKind::Files:
+      goToFileBrowser();
+      return DeviceTwin::UiActionStatus::Ok;
+    case UiOpenKind::Recents:
+      goToRecentBooks();
+      return DeviceTwin::UiActionStatus::Ok;
+    case UiOpenKind::Review: {
+      Activity* targetActivity = twinNavTarget();
+      if (targetActivity != nullptr && targetActivity->name == "EpubReader") {
+        pushActivity(std::make_unique<ReviewActivity>(renderer, mappedInput));
+      } else {
+        goToReview();
+      }
+      return DeviceTwin::UiActionStatus::Ok;
+    }
+    case UiOpenKind::Calendar:
+      return goToCalendar() ? DeviceTwin::UiActionStatus::Ok : DeviceTwin::UiActionStatus::NotAvailable;
+    case UiOpenKind::Management:
+      goToReadingManagement();
+      return DeviceTwin::UiActionStatus::Ok;
+    case UiOpenKind::WeRead:
+      goToWeRead();
+      return DeviceTwin::UiActionStatus::Ok;
+    case UiOpenKind::Markets:
+      goToMarkets();
+      return DeviceTwin::UiActionStatus::Ok;
+    case UiOpenKind::Ai:
+      goToAiAssistant();
+      return DeviceTwin::UiActionStatus::Ok;
+    case UiOpenKind::Voice:
+      goToVoice();
+      return DeviceTwin::UiActionStatus::Ok;
+    case UiOpenKind::Multimedia:
+      return goToMultimedia() ? DeviceTwin::UiActionStatus::Ok : DeviceTwin::UiActionStatus::NotAvailable;
+    case UiOpenKind::Transfer:
+      goToFileTransfer();
+      return DeviceTwin::UiActionStatus::Ok;
+    case UiOpenKind::Pigeon:
+      goToPigeon();
+      return DeviceTwin::UiActionStatus::Ok;
+    case UiOpenKind::ReaderMenu: {
+      Activity* targetActivity = twinNavTarget();
+      if (targetActivity == nullptr || !targetActivity->twinOpenReaderAction("reader.open_menu")) {
+        return DeviceTwin::UiActionStatus::NotAvailable;
+      }
+      return DeviceTwin::UiActionStatus::Ok;
+    }
+    case UiOpenKind::Unknown:
+    case UiOpenKind::Invalid:
+    default:
+      return DeviceTwin::UiActionStatus::NotAvailable;
+  }
+}
+
+DeviceTwin::UiActionStatus ActivityManager::twinUiSelect(const char* item, bool hasItem, int32_t index,
+                                                         bool hasIndex) {
+  if (currentActivity != nullptr && currentActivity->name == "Voice") {
+    if (!enqueueTwinUiAction("ui.select", nullptr, item, index, hasItem, hasIndex)) {
+      return DeviceTwin::UiActionStatus::NotAvailable;
+    }
+    return DeviceTwin::UiActionStatus::Ok;
+  }
+  return applyUiSelectNow(item, hasItem, index, hasIndex);
+}
+
+DeviceTwin::UiActionStatus ActivityManager::applyUiSelectNow(const char* item, bool hasItem, int32_t index,
+                                                             bool hasIndex) {
+  Activity* target = twinNavTarget();
+  if (target == nullptr) return DeviceTwin::UiActionStatus::NotAvailable;
+  return target->twinUiSelect(item, hasItem, index, hasIndex);
+}
+
+DeviceTwin::UiActionStatus ActivityManager::twinUiBack() {
+  if (currentActivity != nullptr && currentActivity->name == "Voice") {
+    if (!enqueueTwinUiAction("ui.back", nullptr, nullptr, 0, false, false)) {
+      return DeviceTwin::UiActionStatus::NotAvailable;
+    }
+    return DeviceTwin::UiActionStatus::Ok;
+  }
+  return applyUiBackNow();
+}
+
+DeviceTwin::UiActionStatus ActivityManager::applyUiBackNow() {
+  Activity* target = twinNavTarget();
+  if (target == nullptr) return DeviceTwin::UiActionStatus::NotAvailable;
+  return target->twinUiBack();
+}
+
+DeviceTwin::SettingStatus ActivityManager::twinSettingsList(const char* category, int32_t page, int32_t count,
+                                                            DeviceTwin::SettingListPage& out) {
+  return TwinSettings::list(category, page, count, out);
+}
+
+DeviceTwin::SettingStatus ActivityManager::twinSettingsGet(const char* key, DeviceTwin::SettingDetailInfo& out) {
+  return TwinSettings::get(key, out);
+}
+
+DeviceTwin::SettingStatus ActivityManager::twinSettingsSet(const char* key, const DeviceTwin::SettingValueRef& value,
+                                                           DeviceTwin::SettingDetailInfo& out, bool& changed) {
+  const DeviceTwin::SettingStatus status = TwinSettings::set(key, value, out, changed);
+  if (status == DeviceTwin::SettingStatus::Ok && changed) {
+    Activity* target = twinNavTarget();
+    if (target != nullptr) target->twinOnSettingsChanged();
+    if (currentActivity != nullptr && currentActivity.get() != target) currentActivity->twinOnSettingsChanged();
+  }
+  return status;
 }
 
 void ActivityManager::requestUpdate(bool immediate) {

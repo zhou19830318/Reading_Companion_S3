@@ -197,8 +197,12 @@ void Client::close() {
     // Best effort: an abrupt disconnect also frees the server-side session.
     if (n > 0) ws_->sendTXT(startFrame_, n);
   }
-  releaseSocket();
+  // Park the state before releaseSocket(): ws_->disconnect() synchronously
+  // dispatches WStype_DISCONNECTED, and onWsEvent() treats an Active/Starting/
+  // Connecting state as a lost socket and fails the round (transport failure
+  // 5) when the user cancels or the activity closes mid-capture.
   state_ = State::Idle;
+  releaseSocket();
   transportError_ = TransportError::None;
   ending_ = false;
   framer_.reset();

@@ -18,6 +18,7 @@
 #include "RecentBooksStore.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
+#include "util/BookIdentity.h"
 #include "util/UiSound.h"
 
 namespace {
@@ -106,6 +107,12 @@ void TxtReaderActivity::finishReadingSession() {
 }
 
 void TxtReaderActivity::loop() {
+  // Physical input takes over from any in-flight digital-twin command before
+  // the normal handlers run. The executor observes the bump and cancels.
+  if (mappedInput.wasAnyPressed() || mappedInput.wasAnyReleased()) {
+    DeviceTwin::notifyLocalInput();
+  }
+
   // RH-01: keep the reading session alive on input and close it after the
   // idle timeout. The session starts only once initializeReader() has loaded
   // the real page, so index-building time is not counted as reading.
@@ -684,4 +691,46 @@ ScreenshotInfo TxtReaderActivity::getScreenshotInfo() const {
   info.progressPercent = totalPages > 0 ? static_cast<int>((currentPage + 1) * 100.0f / totalPages + 0.5f) : 0;
   if (info.progressPercent > 100) info.progressPercent = 100;
   return info;
+}
+
+void TxtReaderActivity::twinCollectState(DeviceTwin::StateData& state) {
+  if (!txt) return;
+  DeviceTwin::copyAscii(state.reader.screen, sizeof(state.reader.screen), "reader");
+
+  DeviceTwin::copyUtf8(state.reader.bookTitle, sizeof(state.reader.bookTitle), txt->getTitle().c_str());
+  if (!twinBookIdResolved_) {
+    twinBookId_ = readCachedBookId(txt->getPath());
+    twinBookIdResolved_ = true;
+  }
+  DeviceTwin::copyAscii(state.reader.bookId, sizeof(state.reader.bookId), twinBookId_.c_str());
+
+  // TXT has no chapters; page_index/page_count are whole-book (1-based). Until
+  // initializeReader() has built the page index there is no open page to
+  // report, which the executor reads as "reader has no open page".
+  state.reader.chapterIndex = 0;
+  if (initialized && totalPages > 0) {
+    state.reader.pageIndex = static_cast<uint32_t>(currentPage) + 1;
+    state.reader.pageCount = static_cast<uint32_t>(totalPages);
+    state.reader.progress = static_cast<double>(currentPage + 1) / static_cast<double>(totalPages);
+    state.reader.positionAnchor.pageIndex = state.reader.pageIndex;
+  } else {
+    state.reader.pageIndex = 0;
+    state.reader.pageCount = 0;
+  }
+}
+
+bool TxtReaderActivity::twinNavigate(const DeviceTwin::NavigationRequest& request) {
+  if (!txt || !initialized || totalPages <= 0) return false;
+  const uint32_t target = request.targetPage;  // 1-based whole-book page
+  if (target == 0 || target > static_cast<uint32_t>(totalPages)) return false;
+  currentPage = static_cast<int>(target) - 1;
+  requestUpdate();
+  return true;
+}
+
+DeviceTwin::NavigationPoll TxtReaderActivity::twinPollNavigation(const DeviceTwin::NavigationRequest& request,
+                                                                 uint32_t /*settledFrames*/) const {
+  if (!txt || !initialized || totalPages <= 0) return DeviceTwin::NavigationPoll::Failed;
+  if (static_cast<uint32_t>(currentPage) + 1 == request.targetPage) return DeviceTwin::NavigationPoll::Settled;
+  return DeviceTwin::NavigationPoll::Pending;
 }

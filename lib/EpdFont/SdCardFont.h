@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -292,6 +293,9 @@ class SdCardFont {
   static constexpr uint32_t ADVANCE_CACHE_LIMIT = 16384;
   AdvanceEntry* advanceTable_[MAX_STYLES] = {};
   uint32_t advanceTableSize_[MAX_STYLES] = {};
+  // Guarded by advanceMutex_: the background chapter indexer builds/merges the
+  // table while the render task measures and renders with it.
+  mutable std::mutex advanceMutex_;
   bool advanceTableLookup(uint8_t styleIdx, uint32_t codepoint, uint16_t* outAdvance) const;
   // Merge sortedNew (sorted by codepoint, no overlap with existing) into the
   // advance table for styleIdx, preserving sort order; cap-truncates the tail.

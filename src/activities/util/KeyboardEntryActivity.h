@@ -52,6 +52,8 @@ class KeyboardEntryActivity : public Activity {
   // main loop must not treat that hold as the deep-sleep gesture.
   bool suppressPowerSleep() const override { return dictating; }
   bool preventAutoUpdate() const override { return dictating; }
+  // Keyboard dictation owns the microphone; do not wake on top of it.
+  bool allowVoiceWake() const override { return false; }
 
  private:
   std::string title;

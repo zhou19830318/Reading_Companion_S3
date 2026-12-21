@@ -168,10 +168,15 @@ class SettingsActivity final : public Activity {
   // path only pays for a JSON serialize + SD write when something actually
   // changed. Every other mutation path already calls saveToFile() itself.
   bool settingsDirty = false;
+  // Number of keyed settings exposed through settings.list/get/set. Refreshed
+  // in rebuildSettingsLists() so the 5 Hz twin projection stays allocation-free.
+  int keyedSettingCount = 0;
 
   // True when launched from inside the reader. The screen then opens on the
   // Reader category and Back pops back to the book instead of going home.
   bool embedded = false;
+  // Optional explicit category selected by ui.open ("settings.reader", ...).
+  int initialCategory = -1;
 
   static constexpr int categoryCount = 4;
   static const StrId categoryNames[categoryCount];
@@ -184,12 +189,23 @@ class SettingsActivity final : public Activity {
 #endif
   void rebuildSettingsLists();
   void syncQuickResumeTimeoutForSleepScreen(bool sleepScreenChanged, bool quickResumeTimeoutChanged);
+  std::string settingValueText(const SettingInfo& setting) const;
 
  public:
-  explicit SettingsActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, const bool embedded = false)
-      : Activity("Settings", renderer, mappedInput), embedded(embedded) {}
+  explicit SettingsActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, const bool embedded = false,
+                            const int initialCategory = -1)
+      : Activity("Settings", renderer, mappedInput), embedded(embedded), initialCategory(initialCategory) {}
   void onEnter() override;
   void onExit() override;
   void loop() override;
   void render(RenderLock&&) override;
+
+  // digital-twin ui/settings hooks
+  bool twinUiInfo(DeviceTwin::UiInfo& info) override;
+  DeviceTwin::UiActionStatus twinUiList(int32_t page, int32_t count, DeviceTwin::UiListPage& out) override;
+  DeviceTwin::UiActionStatus twinUiSelect(const char* item, bool hasItem, int32_t index, bool hasIndex) override;
+  DeviceTwin::UiActionStatus twinUiBack() override;
+  DeviceTwin::UiActionStatus twinUiOpenTarget(const char* target) override;
+  bool twinSettingsInfo(DeviceTwin::SettingsInfo& info) override;
+  void twinOnSettingsChanged() override;
 };

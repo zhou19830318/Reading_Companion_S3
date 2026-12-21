@@ -27,6 +27,11 @@ class MediaPlayerActivity final : public Activity {
   // Keep the CPU awake while a session is live: deep sleep is a reset, which
   // would end playback silently.
   bool preventAutoSleep() override;
+  // Playback owns the audio path and needs the internal RAM the wake-word
+  // model holds: main.cpp ends the detector while this screen is frontmost.
+  bool allowVoiceWake() const override { return false; }
+  void twinCollectState(DeviceTwin::StateData& state) override;
+  bool twinStopPlayback() override;
 
  private:
   void startCurrent();

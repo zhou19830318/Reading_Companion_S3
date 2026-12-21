@@ -25,6 +25,12 @@
 
 MediaPlayer MediaPlayer::instance;
 
+// Release the wake-word model before the MP3 task asks for its internal stack:
+// while the detector is loaded the largest free internal block is ~3 KB, too
+// little for any task stack. Defined in src/wakeword/WakeWordDetector.cpp.
+extern "C" void wakeWordAudioBegin() __attribute__((weak));
+extern "C" void wakeWordAudioEnd() __attribute__((weak));
+
 namespace {
 
 // 16 KB of input bytes: a 44.1 kHz 128 kbps stream produces ~16 KB/s, so one
@@ -32,13 +38,12 @@ namespace {
 // HalStorage user.
 constexpr size_t kInputBytes = 16 * 1024;
 constexpr int kChunkSamples = MINIMP3_MAX_SAMPLES_PER_FRAME;
-// minimp3 keeps its work area on the caller's stack: mp3dec_scratch_t measures
-// 16,256 B (host-sizeof of the same header), and it is a local in
-// mp3dec_decode_frame(), not in our context. 8 KB stack therefore faulted on
-// the first frame (measured on device: BREAK/illegal-instruction panic right
-// after "MP3 start"). 20 KB leaves ~3.5 KB for our frame, HalFile and the I2S
-// call chain; the high-water mark is logged at session end to keep that honest.
-constexpr uint32_t kTaskStackBytes = 20480;
+// minimp3's 16 KB scratch area used to sit on this task's stack, which forced a
+// 20 KB stack. Internal DRAM is now fragmented by Wi-Fi/lwIP and the wake-word
+// model, so no contiguous 20 KB block exists and the track failed to start.
+// The scratch is passed in from the PSRAM context instead; the remaining
+// frame + HalFile + I2S path needs ~3.7 KB, so 6 KB leaves headroom.
+constexpr uint32_t kTaskStackBytes = 6144;
 constexpr UBaseType_t kTaskPriority = 2;
 constexpr unsigned long kStopWaitMs = 1000;
 constexpr TickType_t kPausePollTicks = pdMS_TO_TICKS(40);
@@ -49,15 +54,20 @@ struct Mp3Context {
   mp3dec_t decoder;
   uint8_t input[kInputBytes];
   int16_t pcm[kChunkSamples];
+  void* scratch;  // mp3dec_scratch_size() bytes stored right after this struct
 };
 
 Mp3Context* allocContext() {
-  void* raw = heap_caps_malloc(sizeof(Mp3Context), MALLOC_CAP_SPIRAM);
+  const size_t total = sizeof(Mp3Context) + mp3dec_scratch_size();
+  void* raw = heap_caps_malloc(total, MALLOC_CAP_SPIRAM);
   if (raw == nullptr) {
     // Fallback: still nothrow, still freed with heap_caps_free().
-    raw = std::malloc(sizeof(Mp3Context));
+    raw = std::malloc(total);
   }
-  return static_cast<Mp3Context*>(raw);
+  if (raw == nullptr) return nullptr;
+  auto* ctx = static_cast<Mp3Context*>(raw);
+  ctx->scratch = static_cast<uint8_t*>(raw) + sizeof(Mp3Context);
+  return ctx;
 }
 
 // Heap watermark for the on-device V5 check: one line at session start and one
@@ -249,10 +259,13 @@ bool MediaPlayer::startSession(const char* target, bool isStream, uint8_t volume
   xSemaphoreTake(static_cast<SemaphoreHandle_t>(doneSemaphore), 0);
 
   currentState.store(State::Playing, std::memory_order_relaxed);
+  if (wakeWordAudioBegin != nullptr) wakeWordAudioBegin();
   TaskHandle_t handle = nullptr;
   if (xTaskCreate(taskTrampoline, "mp3", kTaskStackBytes, this, kTaskPriority, &handle) != pdPASS) {
+    if (wakeWordAudioEnd != nullptr) wakeWordAudioEnd();
     currentState.store(State::Idle, std::memory_order_relaxed);
-    LOG_ERR("MP3", "task create failed");
+    LOG_ERR("MP3", "task create failed (largest=%u)",
+            static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)));
     return false;
   }
   taskHandle = handle;
@@ -387,7 +400,8 @@ void MediaPlayer::taskMain() {
         }
 
         mp3dec_frame_info_t info = {};
-        const int frames = mp3dec_decode_frame(&ctx->decoder, ctx->input, static_cast<int>(buffered), ctx->pcm, &info);
+        const int frames = mp3dec_decode_frame_scratch(&ctx->decoder, ctx->input, static_cast<int>(buffered), ctx->pcm,
+                                                       &info, ctx->scratch);
         if (info.frame_bytes <= 0 && frames <= 0) {
           if (eof) {
             break;  // truncated tail: nothing complete left
@@ -454,6 +468,7 @@ void MediaPlayer::taskMain() {
   LOG_INF("MP3", "session end, stack high-water %u B",
           static_cast<unsigned>(uxTaskGetStackHighWaterMark(nullptr) * sizeof(StackType_t)));
   rateHz.store(0, std::memory_order_relaxed);
+  if (wakeWordAudioEnd != nullptr) wakeWordAudioEnd();
   // Publish Idle only after the handle is clear and the done semaphore is given:
   // the UI treats Idle as "safe to start the next track" (auto-advance), and a
   // new session must not race this task's final writes.

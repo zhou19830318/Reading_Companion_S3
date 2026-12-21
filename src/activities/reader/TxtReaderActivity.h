@@ -64,4 +64,18 @@ class TxtReaderActivity final : public Activity {
   void render(RenderLock&&) override;
   bool isReaderActivity() const override { return true; }
   ScreenshotInfo getScreenshotInfo() const override;
+
+  // ── digital-twin hooks ──────────────────────────────────────────────
+  // TXT pages are whole-book (1-based); the executor's range check already
+  // bounds them, so navigation is a single deferred `currentPage` write.
+  void twinCollectState(DeviceTwin::StateData& state) override;
+  bool twinNavigate(const DeviceTwin::NavigationRequest& request) override;
+  DeviceTwin::NavigationPoll twinPollNavigation(const DeviceTwin::NavigationRequest& request,
+                                                uint32_t settledFrames) const override;
+
+ private:
+  // Book identity resolved once per session (sidecar read); the twin state
+  // collector runs on the main loop and must not re-read the SD card each poll.
+  std::string twinBookId_;
+  bool twinBookIdResolved_ = false;
 };

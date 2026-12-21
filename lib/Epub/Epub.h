@@ -77,7 +77,7 @@ class Epub {
   // loop and stage boundaries, so a background index run stops within ~ms of
   // a reader taking over. Pass nullptr to remove (default: unset).
   void setCancel(const std::atomic<bool>* flag) { cancelFlag = flag; }
-  bool clearCache() const;
+  bool clearCache();
   void setupCacheDir() const;
   const std::string& getCachePath() const;
   const std::string& getPath() const;

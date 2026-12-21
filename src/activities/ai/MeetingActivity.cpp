@@ -18,6 +18,7 @@
 #include "activities/network/WifiSelectionActivity.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
+#include "wakeword/WakeWordDetector.h"
 
 MeetingActivity::MeetingActivity(GfxRenderer& renderer, MappedInputManager& mappedInput)
     : Activity("Meeting", renderer, mappedInput) {}
@@ -260,6 +261,10 @@ void MeetingActivity::beginCapture() {
   // Paint BEFORE the mic rail comes up: EPD_RST shares GPIO27 with the mic
   // power switch, so a refresh mid-capture would cut the recording.
   requestUpdateAndWait();
+  // Pause the wake-word task and wait for it to release the I2S channel so the
+  // meeting capture starts from a clean ring instead of stale pre-wake audio.
+  WAKE_WORD.suspend();
+  if (MIC.isActive()) MIC.end();
   if (!MIC.begin()) {
     LOG_ERR("MTG", "microphone unavailable");
     showError();

@@ -53,7 +53,14 @@ bool HalMicrophone::begin() {
   // to fit the internal DMA-capable heap that is left once WiFi is up; see the
   // note on RAW_WORDS_PER_READ above. read() never requests more than half of
   // it, so a full ring can be drained in one i2s_channel_read() call.
+#if defined(ONEPAGE_S3)
+  // S3 has enough internal DMA heap for a 32 ms ring (8 x 512 B). The wake-word
+  // task runs MultiNet detect (~10 ms) between reads; the 8 ms ring overran and
+  // dropped audio, so the stream ran at ~23 chunks/s instead of 31.25.
+  chanCfg.dma_desc_num = 8;
+#else
   chanCfg.dma_desc_num = 2;
+#endif
   chanCfg.dma_frame_num = 128;
   chanCfg.auto_clear = true;
 
@@ -212,11 +219,21 @@ bool HalMicrophone::read(int16_t* out, size_t maxSamples, size_t& samplesRead) {
     return false;
   }
 
+  const uint32_t t0 = millis();
+  size_t driverReads = 0;
+  size_t timeouts = 0;
+  size_t zeroReads = 0;
+  size_t totalBytes = 0;
+  size_t totalOnes = 0;
   while (samplesRead < maxSamples) {
     size_t bytesRead = 0;
     const esp_err_t err = i2s_channel_read(static_cast<i2s_chan_handle_t>(rxHandle), rawBuf,
                                            rawWords * sizeof(uint16_t), &bytesRead, READ_TIMEOUT_MS);
     const size_t words = bytesRead / sizeof(uint16_t);
+    ++driverReads;
+    totalBytes += bytesRead;
+    if (err == ESP_ERR_TIMEOUT) ++timeouts;
+    if (words == 0) ++zeroReads;
     if (gReadLogCount < 6) {
       gReadLogCount++;
       int32_t ones = 0;
@@ -227,6 +244,9 @@ bool HalMicrophone::read(int16_t* out, size_t maxSamples, size_t& samplesRead) {
               static_cast<int>(err), static_cast<unsigned>(bytesRead), ones, static_cast<unsigned>(words * 16),
               words > 0 ? rawBuf[0] : 0, words > 1 ? rawBuf[1] : 0, words > 2 ? rawBuf[2] : 0,
               words > 3 ? rawBuf[3] : 0);
+    }
+    for (size_t i = 0; i < words; i++) {
+      totalOnes += static_cast<size_t>(__builtin_popcount(rawBuf[i]));
     }
 
     if (err == ESP_ERR_TIMEOUT) {
@@ -240,6 +260,13 @@ bool HalMicrophone::read(int16_t* out, size_t maxSamples, size_t& samplesRead) {
       break;
     }
     samplesRead += processBits(rawBuf, words, out + samplesRead, maxSamples - samplesRead);
+  }
+  if (maxSamples >= 1000 || timeouts > 0 || zeroReads > 0) {
+    LOG_INF("MIC", "poll want=%u got=%u ms=%lu drv=%u bytes=%u to=%u zero=%u ones=%u/%u", static_cast<unsigned>(maxSamples),
+            static_cast<unsigned>(samplesRead), static_cast<unsigned long>(millis() - t0),
+            static_cast<unsigned>(driverReads), static_cast<unsigned>(totalBytes), static_cast<unsigned>(timeouts),
+            static_cast<unsigned>(zeroReads), static_cast<unsigned>(totalOnes),
+            static_cast<unsigned>(totalBytes * 8));
   }
   return true;
 }

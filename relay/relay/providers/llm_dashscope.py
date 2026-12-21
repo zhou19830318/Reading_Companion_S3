@@ -8,6 +8,7 @@ empty deltas, usage-only chunks (choices == []) and HTTP 401/403/429 mapping.
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 
 import httpx
 import orjson
@@ -24,7 +25,7 @@ DASHSCOPE_LLM_CONTRACT = AsrContract(
     endpoint="https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions",
     auth="Bearer API key (region-scoped)",
     region="cn-beijing",
-    model="qwen-flash",
+    model="qwen3.8-flash",
     input_format="OpenAI chat messages, stream=true",
     chunk_ms=0,
     events={
@@ -43,6 +44,9 @@ class DashScopeLlmProvider(LlmProvider):
     def __init__(self, settings: Settings):
         super().__init__()
         self.settings = settings
+        # Report the configured model in the startup contract log instead of
+        # the static default.
+        self.contract = replace(DASHSCOPE_LLM_CONTRACT, model=settings.llm_model)
 
     def _get_client(self) -> httpx.AsyncClient:
         # Shared keep-alive pool (providers/pool.py). A per-provider client paid

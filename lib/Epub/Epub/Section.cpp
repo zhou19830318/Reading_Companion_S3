@@ -590,6 +590,51 @@ std::optional<uint16_t> Section::getParagraphIndexForPage(const uint16_t page) c
   return pIdx;
 }
 
+std::optional<uint16_t> Section::getParagraphIndexForPageCached(const uint16_t page) const {
+  if (!paragraphLutLoaded_) {
+    HalFile f;
+    if (!Storage.openFileForRead("SCT", filePath, f)) {
+      return std::nullopt;
+    }
+
+    const uint32_t fileSize = f.size();
+    if (fileSize < HEADER_SIZE) {
+      return std::nullopt;
+    }
+
+    f.seek(HEADER_SIZE - sizeof(uint32_t) * 2);
+    uint32_t paragraphLutOffset;
+    serialization::readPod(f, paragraphLutOffset);
+    if (paragraphLutOffset == 0 || paragraphLutOffset >= fileSize) {
+      paragraphLut_.clear();
+      paragraphLutLoaded_ = true;
+    } else {
+      f.seek(paragraphLutOffset);
+      uint16_t count;
+      serialization::readPod(f, count);
+      const uint32_t bytes = static_cast<uint32_t>(count) * sizeof(uint16_t);
+      const uint32_t lutEnd = paragraphLutOffset + sizeof(uint16_t) + bytes;
+      if (count == 0 || lutEnd > fileSize) {
+        paragraphLut_.clear();
+        paragraphLutLoaded_ = true;
+      } else {
+        paragraphLut_.resize(count);
+        const int got = f.read(paragraphLut_.data(), bytes);
+        if (got == static_cast<int>(bytes)) {
+          paragraphLutLoaded_ = true;
+        } else {
+          paragraphLut_.clear();
+        }
+      }
+    }
+  }
+
+  if (!paragraphLutLoaded_ || page >= paragraphLut_.size()) {
+    return std::nullopt;
+  }
+  return paragraphLut_[page];
+}
+
 std::optional<uint16_t> Section::getPageForListItemIndex(const uint16_t liIndex) const {
   HalFile f;
   if (!Storage.openFileForRead("SCT", filePath, f)) {

@@ -132,6 +132,7 @@ class HomeActivity final : public Activity {
   void onPigeonOpen();
 
   void buildMenu();
+  void activateMenuItem(HomeMenuItem item);
   void moveFocus(int dir);
   bool storeCoverBuffer();    // Store frame buffer for cover image
   bool restoreCoverBuffer();  // Restore frame buffer from stored cover
@@ -148,4 +149,10 @@ class HomeActivity final : public Activity {
   void loop() override;
   void render(RenderLock&&) override;
   bool allowPreIndex() const override { return true; }
+
+  // digital-twin ui hooks
+  bool twinUiInfo(DeviceTwin::UiInfo& info) override;
+  DeviceTwin::UiActionStatus twinUiList(int32_t page, int32_t count, DeviceTwin::UiListPage& out) override;
+  DeviceTwin::UiActionStatus twinUiSelect(const char* item, bool hasItem, int32_t index, bool hasIndex) override;
+  DeviceTwin::UiActionStatus twinUiBack() override;
 };

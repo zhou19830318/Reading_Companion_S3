@@ -65,6 +65,39 @@ void freeOverflowBitmap(uint8_t* p) {
 #endif
 }
 
+// The advance cache grows to whole-font CJK coverage (up to 16384 entries =
+// 128 KB). Keeping that persistent table, its transient merge copy, and the
+// layout codepoint/mapping scratch arrays in internal DRAM starved the WiFi
+// driver and made esp_phy_enable's esp_timer_create fail with ESP_ERR_NO_MEM
+// while background chapter indexing overlapped page staging. PSRAM has plenty
+// of room, so prefer it and fall back to the normal heap only if unavailable.
+template <typename T>
+T* allocPsramArray(const size_t count) {
+  if (count == 0) return nullptr;
+#ifdef SDCF_HAS_PSRAM
+  if (void* p = heap_caps_malloc(count * sizeof(T), MALLOC_CAP_SPIRAM)) return static_cast<T*>(p);
+#endif
+  return new (std::nothrow) T[count];
+}
+
+template <typename T>
+void freePsramArray(T* p) {
+  if (!p) return;
+#ifdef SDCF_HAS_PSRAM
+  heap_caps_free(p);  // also valid for the new[] fallback: Arduino new -> malloc -> this heap
+#else
+  delete[] p;
+#endif
+}
+
+template <typename T>
+struct PsramArrayDeleter {
+  void operator()(T* p) const { freePsramArray(p); }
+};
+
+template <typename T>
+using PsramArrayPtr = std::unique_ptr<T[], PsramArrayDeleter<T>>;
+
 // .cpfont magic bytes
 constexpr char CPFONT_MAGIC[8] = {'C', 'P', 'F', 'O', 'N', 'T', '\0', '\0'};
 // CPFONT_VERSION is defined as a #define in SdCardFont.h so it can be
@@ -1149,8 +1182,9 @@ void SdCardFont::clearCache() {
 
 void SdCardFont::clearPersistentCache() {
   glyphCacheFree();
+  std::lock_guard<std::mutex> lock(advanceMutex_);
   for (uint8_t i = 0; i < MAX_STYLES; i++) {
-    delete[] advanceTable_[i];
+    freePsramArray(advanceTable_[i]);
     advanceTable_[i] = nullptr;
     advanceTableSize_[i] = 0;
   }
@@ -1231,6 +1265,7 @@ void SdCardFont::glyphCacheFree() {
 }
 
 bool SdCardFont::advanceTableLookup(uint8_t styleIdx, uint32_t codepoint, uint16_t* outAdvance) const {
+  std::lock_guard<std::mutex> lock(advanceMutex_);
   const AdvanceEntry* table = advanceTable_[styleIdx];
   const uint32_t size = advanceTableSize_[styleIdx];
   if (!table || size == 0) return false;
@@ -1252,6 +1287,7 @@ bool SdCardFont::advanceTableLookup(uint8_t styleIdx, uint32_t codepoint, uint16
 
 void SdCardFont::mergeIntoAdvanceTable(uint8_t styleIdx, const AdvanceEntry* sortedNew, uint32_t newCount) {
   if (newCount == 0) return;
+  std::lock_guard<std::mutex> lock(advanceMutex_);
   const uint32_t oldSize = advanceTableSize_[styleIdx];
   if (oldSize >= ADVANCE_CACHE_LIMIT) return;  // already full
 
@@ -1261,7 +1297,7 @@ void SdCardFont::mergeIntoAdvanceTable(uint8_t styleIdx, const AdvanceEntry* sor
   uint32_t mergedCap = oldSize + newCount;
   if (mergedCap > ADVANCE_CACHE_LIMIT) mergedCap = ADVANCE_CACHE_LIMIT;
 
-  AdvanceEntry* merged = new (std::nothrow) AdvanceEntry[mergedCap];
+  AdvanceEntry* merged = allocPsramArray<AdvanceEntry>(mergedCap);
   if (!merged) {
     LOG_ERR("SDCF", "mergeIntoAdvanceTable: alloc failed (%u entries) style %u", mergedCap, styleIdx);
     return;
@@ -1271,20 +1307,26 @@ void SdCardFont::mergeIntoAdvanceTable(uint8_t styleIdx, const AdvanceEntry* sor
   const AdvanceEntry* b = sortedNew;
   uint32_t i = 0, j = 0, k = 0;
   while (k < mergedCap && (i < oldSize || j < newCount)) {
-    if (i < oldSize && (j >= newCount || a[i].codepoint <= b[j].codepoint)) {
+    if (i < oldSize && (j >= newCount || a[i].codepoint < b[j].codepoint)) {
       merged[k++] = a[i++];
-    } else {
+    } else if (j < newCount && (i >= oldSize || b[j].codepoint < a[i].codepoint)) {
       merged[k++] = b[j++];
+    } else {
+      // Equal codepoint (e.g. two tasks fetched the same glyph concurrently):
+      // keep a single entry and advance both cursors.
+      merged[k++] = a[i++];
+      j++;
     }
   }
 
-  delete[] advanceTable_[styleIdx];
+  freePsramArray(advanceTable_[styleIdx]);
   advanceTable_[styleIdx] = merged;
   advanceTableSize_[styleIdx] = k;
   if (k > oldSize) advanceDirty_ = true;
 }
 
 bool SdCardFont::hasAdvanceTable() const {
+  std::lock_guard<std::mutex> lock(advanceMutex_);
   for (uint8_t i = 0; i < MAX_STYLES; i++) {
     if (advanceTable_[i]) return true;
   }
@@ -1293,6 +1335,7 @@ bool SdCardFont::hasAdvanceTable() const {
 
 uint16_t SdCardFont::getAdvance(uint32_t codepoint, uint8_t style) const {
   style &= (MAX_STYLES - 1);
+  std::lock_guard<std::mutex> lock(advanceMutex_);
   if (!advanceTable_[style]) return 0;
   const AdvanceEntry* table = advanceTable_[style];
   const uint32_t size = advanceTableSize_[style];
@@ -1344,6 +1387,7 @@ void advanceCachePath(const uint32_t contentHash, char* out, const size_t len) {
 
 bool SdCardFont::loadAdvanceTableFile() {
   if (!loaded_ || contentHash_ == 0) return false;
+  std::lock_guard<std::mutex> lock(advanceMutex_);
 
   char path[64];
   advanceCachePath(contentHash_, path, sizeof(path));
@@ -1398,7 +1442,7 @@ bool SdCardFont::loadAdvanceTableFile() {
       break;
     }
 
-    auto table = std::unique_ptr<AdvanceEntry[]>(new (std::nothrow) AdvanceEntry[count]);
+    PsramArrayPtr<AdvanceEntry> table(allocPsramArray<AdvanceEntry>(count));
     if (!table) {
       LOG_ERR("SDCF", "Advance cache: table alloc failed (%u entries)", count);
       return false;  // out of memory: keep what loaded, retry next boot
@@ -1447,12 +1491,17 @@ void SdCardFont::persistAdvanceTable(const bool force) {
   if (!loaded_ || contentHash_ == 0) return;
 
   uint32_t total = 0;
-  for (uint8_t i = 0; i < MAX_STYLES; i++) total += advanceTableSize_[i];
+  bool dirty = false;
+  {
+    std::lock_guard<std::mutex> lock(advanceMutex_);
+    for (uint8_t i = 0; i < MAX_STYLES; i++) total += advanceTableSize_[i];
+    dirty = advanceDirty_;
+  }
   if (total == 0) return;
 
   const uint32_t now = millis();
   if (!force) {
-    if (!advanceDirty_) return;
+    if (!dirty) return;
     if (total < advanceEntriesSaved_ + ADVANCE_SAVE_MIN_NEW) return;
     if (now - advanceLastSaveMs_ < ADVANCE_SAVE_MIN_INTERVAL_MS) return;
   }
@@ -1486,7 +1535,22 @@ void SdCardFont::persistAdvanceTable(const bool force) {
   size_t expected = ADVANCE_FILE_HEADER_SIZE;
 
   for (uint8_t si = 0; si < MAX_STYLES; si++) {
-    const uint32_t count = advanceTableSize_[si];
+    // Snapshot under the lock so a concurrent merge/free cannot invalidate the
+    // table while the (slow) SD writes are in flight.
+    PsramArrayPtr<AdvanceEntry> snapshot;
+    uint32_t count = 0;
+    {
+      std::lock_guard<std::mutex> lock(advanceMutex_);
+      count = advanceTableSize_[si];
+      if (count > 0) {
+        snapshot.reset(allocPsramArray<AdvanceEntry>(count));
+        if (!snapshot) {
+          LOG_ERR("SDCF", "Advance cache: snapshot alloc failed (%u entries)", count);
+          return;
+        }
+        memcpy(snapshot.get(), advanceTable_[si], count * sizeof(AdvanceEntry));
+      }
+    }
     if (count == 0) continue;
     uint8_t shdr[ADVANCE_STYLE_HEADER_SIZE] = {};
     shdr[0] = si;
@@ -1494,7 +1558,7 @@ void SdCardFont::persistAdvanceTable(const bool force) {
     written += file.write(shdr, sizeof(shdr));
     expected += ADVANCE_STYLE_HEADER_SIZE + static_cast<size_t>(count) * ADVANCE_RECORD_SIZE;
 
-    const AdvanceEntry* table = advanceTable_[si];
+    const AdvanceEntry* table = snapshot.get();
     for (uint32_t off = 0; off < count; off += ADVANCE_IO_RECORDS) {
       const uint32_t remaining = count - off;
       const uint32_t chunk = remaining > ADVANCE_IO_RECORDS ? ADVANCE_IO_RECORDS : remaining;
@@ -1519,9 +1583,14 @@ void SdCardFont::persistAdvanceTable(const bool force) {
     return;
   }
 
-  advanceDirty_ = false;
-  advanceEntriesSaved_ = total;
-  advanceLastSaveMs_ = now;
+  {
+    std::lock_guard<std::mutex> lock(advanceMutex_);
+    uint32_t currentTotal = 0;
+    for (uint8_t i = 0; i < MAX_STYLES; i++) currentTotal += advanceTableSize_[i];
+    advanceDirty_ = currentTotal > total;
+    advanceEntriesSaved_ = total;
+    advanceLastSaveMs_ = now;
+  }
   LOG_DBG("SDCF", "Advance cache saved: %u entries, %u bytes -> %s", total, static_cast<unsigned>(written), path);
 }
 
@@ -1529,6 +1598,7 @@ void SdCardFont::persistAdvanceTable(const bool force) {
 // batch-read advanceX from SD, and merge into the persistent advance table.
 // Caller owns the codepoints buffer.
 int SdCardFont::fetchAdvancesForCodepoints(uint32_t* codepoints, uint32_t cpCount, uint8_t styleMask) {
+  if (cpCount == 0) return 0;
   int totalMissed = 0;
   for (uint8_t si = 0; si < MAX_STYLES; si++) {
     if (!(styleMask & (1 << si)) || !styles_[si].present) continue;
@@ -1537,7 +1607,10 @@ int SdCardFont::fetchAdvancesForCodepoints(uint32_t* codepoints, uint32_t cpCoun
     // Stop fetching once the cache is full — further inserts would be dropped
     // by the merge anyway. The renderer fast path tolerates missing entries
     // (returns 0); the slow path is still correct for those codepoints.
-    if (advanceTableSize_[si] >= ADVANCE_CACHE_LIMIT) continue;
+    {
+      std::lock_guard<std::mutex> lock(advanceMutex_);
+      if (advanceTableSize_[si] >= ADVANCE_CACHE_LIMIT) continue;
+    }
 
     // For each codepoint in `codepoints`, skip those already cached, then
     // resolve to a glyph index. Build a parallel array sorted by glyph index
@@ -1546,7 +1619,7 @@ int SdCardFont::fetchAdvancesForCodepoints(uint32_t* codepoints, uint32_t cpCoun
       uint32_t codepoint;
       int32_t glyphIndex;
     };
-    std::unique_ptr<CpIdx[]> mappings(new (std::nothrow) CpIdx[cpCount]);
+    PsramArrayPtr<CpIdx> mappings(allocPsramArray<CpIdx>(cpCount));
     if (!mappings) {
       LOG_ERR("SDCF", "buildAdvanceTable: failed to allocate mappings for style %u", si);
       totalMissed += cpCount;
@@ -1586,7 +1659,7 @@ int SdCardFont::fetchAdvancesForCodepoints(uint32_t* codepoints, uint32_t cpCoun
       continue;
     }
 
-    std::unique_ptr<AdvanceEntry[]> staged(new (std::nothrow) AdvanceEntry[needCount]);
+    PsramArrayPtr<AdvanceEntry> staged(allocPsramArray<AdvanceEntry>(needCount));
     if (!staged) {
       LOG_ERR("SDCF", "buildAdvanceTable: failed to allocate staging for style %u", si);
       file.close();
@@ -1623,7 +1696,12 @@ int SdCardFont::fetchAdvancesForCodepoints(uint32_t* codepoints, uint32_t cpCoun
       mergeIntoAdvanceTable(si, staged.get(), fetched);
     }
 
-    LOG_DBG("SDCF", "Advance table style %u: +%u from SD, total=%u/%u", si, fetched, advanceTableSize_[si],
+    uint32_t totalCached = 0;
+    {
+      std::lock_guard<std::mutex> lock(advanceMutex_);
+      totalCached = advanceTableSize_[si];
+    }
+    LOG_DBG("SDCF", "Advance table style %u: +%u from SD, total=%u/%u", si, fetched, totalCached,
             ADVANCE_CACHE_LIMIT);
   }
 
@@ -1640,7 +1718,7 @@ int SdCardFont::buildAdvanceTableRange(Iter begin, Iter end, bool includeSpace, 
 
   // +2 reserved slots for space and hyphen injected after the main scan.
   static constexpr uint32_t MAX_UNIQUE_CODEPOINTS = 4096;
-  uint32_t* codepoints = new (std::nothrow) uint32_t[MAX_UNIQUE_CODEPOINTS + 2];
+  PsramArrayPtr<uint32_t> codepoints(allocPsramArray<uint32_t>(MAX_UNIQUE_CODEPOINTS + 2));
   if (!codepoints) {
     LOG_ERR("SDCF", "buildAdvanceTable: failed to allocate codepoint buffer (%u bytes)", MAX_UNIQUE_CODEPOINTS * 4);
     return -1;
@@ -1649,21 +1727,22 @@ int SdCardFont::buildAdvanceTableRange(Iter begin, Iter end, bool includeSpace, 
   bool hitCap = false;
 
   for (auto it = begin; it != end && !hitCap; ++it) {
-    hitCap = collectUniqueCodepoints(asCStr(*it), codepoints, cpCount, MAX_UNIQUE_CODEPOINTS);
+    hitCap = collectUniqueCodepoints(asCStr(*it), codepoints.get(), cpCount, MAX_UNIQUE_CODEPOINTS);
   }
 
-  if (includeSpace && std::none_of(codepoints, codepoints + cpCount, [](uint32_t c) { return c == ' '; }))
+  if (includeSpace &&
+      std::none_of(codepoints.get(), codepoints.get() + cpCount, [](uint32_t c) { return c == ' '; }))
     codepoints[cpCount++] = ' ';
-  if (includeHyphen && std::none_of(codepoints, codepoints + cpCount, [](uint32_t c) { return c == '-'; }))
+  if (includeHyphen &&
+      std::none_of(codepoints.get(), codepoints.get() + cpCount, [](uint32_t c) { return c == '-'; }))
     codepoints[cpCount++] = '-';
 
   if (hitCap) {
     LOG_ERR("SDCF", "buildAdvanceTable: unique codepoint cap (%u) hit, layout may be approximate",
             MAX_UNIQUE_CODEPOINTS);
   }
-  std::sort(codepoints, codepoints + cpCount);
-  int totalMissed = fetchAdvancesForCodepoints(codepoints, cpCount, styleMask);
-  delete[] codepoints;
+  std::sort(codepoints.get(), codepoints.get() + cpCount);
+  int totalMissed = fetchAdvancesForCodepoints(codepoints.get(), cpCount, styleMask);
   stats_.prewarmTotalMs = millis() - startMs;
   return totalMissed;
 }

@@ -8,6 +8,8 @@ class SleepActivity final : public Activity {
   explicit SleepActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, bool fromTimeout = false)
       : Activity("Sleep", renderer, mappedInput), fromTimeout(fromTimeout) {}
   void onEnter() override;
+  // The device is about to sleep; do not open a voice capture here.
+  bool allowVoiceWake() const override { return false; }
 
  private:
   void renderDefaultSleepScreen() const;

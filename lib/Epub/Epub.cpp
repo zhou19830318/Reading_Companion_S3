@@ -570,9 +570,18 @@ bool Epub::load(const bool buildIfMissing, const bool skipLoadingCss) {
   return true;
 }
 
-bool Epub::clearCache() const {
+bool Epub::clearCache() {
+  // The metadata cache holds an open handle to book.bin. Removing the cache
+  // directory unlinks that file while the handle stays live, so any later
+  // metadata read (progress mirroring, a pending render, background indexing)
+  // could consume freed/reused clusters as strings and sizes. Invalidating the
+  // cache together with the directory closes the handle and makes subsequent
+  // metadata accessors fail cleanly instead of reading garbage.
+  auto invalidateMetadata = [this]() { bookMetadataCache.reset(); };
+
   if (!Storage.exists(cachePath.c_str())) {
     LOG_DBG("EPB", "Cache does not exist, no action needed");
+    invalidateMetadata();
     return true;
   }
 
@@ -581,6 +590,7 @@ bool Epub::clearCache() const {
     return false;
   }
 
+  invalidateMetadata();
   LOG_DBG("EPB", "Cache cleared successfully");
   return true;
 }

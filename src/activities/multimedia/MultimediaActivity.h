@@ -24,8 +24,10 @@
 // the screen.
 class MultimediaActivity final : public Activity {
  public:
-  explicit MultimediaActivity(GfxRenderer& renderer, MappedInputManager& mappedInput)
-      : Activity("Multimedia", renderer, mappedInput) {}
+  // autoPlayTrack >= 0 opens the local list with that track selected and
+  // pushes MediaPlayerActivity on the next loop iteration (media.play).
+  explicit MultimediaActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, int autoPlayTrack = -1)
+      : Activity("Multimedia", renderer, mappedInput), autoPlayTrack(autoPlayTrack) {}
 
   void onEnter() override;
   void onExit() override;
@@ -38,8 +40,6 @@ class MultimediaActivity final : public Activity {
   enum class RadioPane : uint8_t { Menu, Stations };
   enum class RadioMode : uint8_t { None, Favorites, Chinese, Worldwide, Search };
 
-  // 128 tracks x ~200 B of path is ~25 KB of heap, allocated once per visit.
-  static constexpr int kMaxTracks = 128;
   // Long enough for "城市广播 FM97.4" and well under the URL budget.
   static constexpr size_t kMaxQueryLength = 32;
   static constexpr int kRadioMenuRows = 4;
@@ -76,6 +76,8 @@ class MultimediaActivity final : public Activity {
   Focus focus = Focus::Tabs;
   std::vector<std::string> tracks;
   int trackIndex = 0;
+  int autoPlayTrack = -1;
+  bool autoPlayPending = false;
 
   // Fixed-size station table: 24 x 243 B, no per-refresh allocation.
   Radio::Station stations[Radio::MAX_STATIONS]{};

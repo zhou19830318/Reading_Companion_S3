@@ -17,6 +17,12 @@ class AiHubActivity final : public Activity {
   void loop() override;
   void render(RenderLock&&) override;
 
+  // digital-twin ui hooks
+  bool twinUiInfo(DeviceTwin::UiInfo& info) override;
+  DeviceTwin::UiActionStatus twinUiList(int32_t page, int32_t count, DeviceTwin::UiListPage& out) override;
+  DeviceTwin::UiActionStatus twinUiSelect(const char* item, bool hasItem, int32_t index, bool hasIndex) override;
+  DeviceTwin::UiActionStatus twinUiBack() override;
+
  private:
   static constexpr int ROW_COUNT = 3;
   int selectedIndex = 0;

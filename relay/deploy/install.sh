@@ -35,7 +35,7 @@ SOURCE=""
 DASHSCOPE_KEY=""
 DASHSCOPE_REGION="cn-beijing"
 ASR_MODEL="paraformer-realtime-v2"
-LLM_MODEL="qwen-flash"
+LLM_MODEL="qwen3.8-flash"
 DEVICE_ID="reading-companion-001"
 PUBLIC_URL=""
 
@@ -88,6 +88,10 @@ mkdir -p "$RELAY_ROOT/run/pomodoro"
 mkdir -p "$RELAY_ROOT/run/pigeon"
 mkdir -p "$RELAY_ROOT/run/devices"
 mkdir -p "$RELAY_ROOT/run/library/books"
+# Digital-twin control channel: device state projection, command journal and
+# audit log (twin.db). Under run/ so the unit's ReadWritePaths allows it and it
+# survives a release swap (ProtectSystem=strict keeps current/run read-only).
+mkdir -p "$RELAY_ROOT/run/twin"
 # Capacity overrides saved from /admin (runtime.py). Under run/ so the unit's
 # ReadWritePaths already allows it and it survives a release swap.
 mkdir -p "$RELAY_ROOT/run/config"
@@ -145,9 +149,12 @@ if [[ -f "$ENV_FILE" ]]; then
               "RELAY_PIGEON_DIR=$RELAY_ROOT/run/pigeon" \
               "RELAY_DEVICE_DIR=$RELAY_ROOT/run/devices" \
               "RELAY_LIBRARY_DIR=$RELAY_ROOT/run/library" \
+              "RELAY_TWIN_DIR=$RELAY_ROOT/run/twin" \
               "RELAY_RUNTIME_DIR=$RELAY_ROOT/run/config" \
               MEETING_MAX_AUDIO_SECONDS=7200 LOCAL_ASR_CHUNK_SECONDS=20 \
-              LOCAL_ASR_TIMEOUT_SECONDS=60; do
+              LOCAL_ASR_TIMEOUT_SECONDS=60 INTENT_ROUTER_ENABLED=true \
+              INTENT_ROUTER_MAX_CHARS=80 INTENT_ROUTER_TIMEOUT_SECONDS=8.0 \
+              INTENT_ROUTER_MAX_TOKENS=400; do
         key=${kv%%=*}
         grep -q "^${key}=" "$ENV_FILE" || echo "$kv" >> "$ENV_FILE"
     done
@@ -217,6 +224,9 @@ RELAY_DEVICE_DIR=$RELAY_ROOT/run/devices
 # AI-native reading library: library.db (books/passages/annotations/sync) and
 # the uploaded EPUB/TXT files. Must stay under run/ like the other stores.
 RELAY_LIBRARY_DIR=$RELAY_ROOT/run/library
+# Digital-twin control channel: device state projection, command journal and
+# audit log (twin.db). Must stay under run/ for the same ProtectSystem reason.
+RELAY_TWIN_DIR=$RELAY_ROOT/run/twin
 # Sessions may run concurrently; keep within the DashScope account quota.
 MAX_CONCURRENT_SESSIONS=4
 # Multiple onepage devices: cap open sockets and sessions per device.

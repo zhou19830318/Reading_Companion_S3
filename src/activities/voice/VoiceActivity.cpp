@@ -22,6 +22,7 @@
 #include <VoiceRelayClient.h>
 #include <WiFi.h>
 #include <WifiIdleManager.h>
+#include <esp_heap_caps.h>
 
 using ChatLog::ChatHistory;
 using Notes::NoteStore;
@@ -42,10 +43,29 @@ namespace ChatHistoryFormat = ChatLog::ChatHistoryFormat;
 #include "fontIds.h"
 #include "util/BookIdentity.h"
 
+extern "C" void wakeWordAudioBegin() __attribute__((weak));
+extern "C" void wakeWordAudioEnd() __attribute__((weak));
+
 VoiceActivity::VoiceActivity(GfxRenderer& renderer, MappedInputManager& mappedInput)
     : Activity("Voice", renderer, mappedInput) {}
 
 VoiceActivity::~VoiceActivity() = default;
+
+void* VoiceActivity::operator new(std::size_t size) {
+  void* p = heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (p == nullptr) p = heap_caps_malloc(size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  return p;
+}
+
+void* VoiceActivity::operator new(std::size_t size, const std::nothrow_t&) noexcept { return operator new(size); }
+
+void VoiceActivity::operator delete(void* ptr) noexcept {
+  if (ptr != nullptr) heap_caps_free(ptr);
+}
+
+void VoiceActivity::operator delete(void* ptr, std::size_t) noexcept { VoiceActivity::operator delete(ptr); }
+
+void VoiceActivity::operator delete(void* ptr, const std::nothrow_t&) noexcept { VoiceActivity::operator delete(ptr); }
 
 VoiceActivity* VoiceActivity::activeInstance_ = nullptr;
 
@@ -538,7 +558,9 @@ void VoiceActivity::startRelayRound() {
   relayRetryable_ = false;
   relayErrorCode_ = VoiceRelay::ErrorCode::None;
   relayEndMs_ = 0;
-  relayDictationRound_ = dictationMode() || (!dictationMode() && SETTINGS.voiceAutoSend == 0);
+  // The wake overlay is always a spoken command round: manual-send mode is a
+  // typing/chat screen setting and must not park a wake command in Review.
+  relayDictationRound_ = dictationMode() || (!dictationMode() && SETTINGS.voiceAutoSend == 0 && !overlay_);
   const char* mode = relayDictationRound_ ? "dictation" : nullptr;
   if (!relay_->start(CLOUD_CFG.relayUrl, CLOUD_CFG.relayToken, CLOUD_CFG.relayDeviceId, mode)) {
     LOG_ERR("VOICE", "relay start rejected (%u)", static_cast<unsigned>(relay_->transportError()));
@@ -695,6 +717,7 @@ void VoiceActivity::ttsTaskLoop() {
     if (ttsPlayer_ != nullptr && relayReply_ != nullptr) {
       const VoiceRelay::TtsPlayer::Result result = ttsPlayer_->speak(relayReply_, replyLang(relayReply_));
       LOG_INF("VOICE", "TTS reply: %s", VoiceRelay::TtsPlayer::resultName(result));
+      LOG_DBG("VOICE", "TTS stack free %u bytes", static_cast<unsigned>(uxTaskGetStackHighWaterMark(nullptr)));
     }
     ttsDone_ = true;
   }
@@ -716,11 +739,24 @@ void VoiceActivity::startTtsReply() {
       return;
     }
   }
+  // Release the wake-word model on the main task before asking for internal
+  // stack and before notifying an existing worker: ESP-SR teardown must not run
+  // on the small TTS task stack (it corrupted the PSRAM heap in model_destroy).
+  if (wakeWordAudioBegin != nullptr) wakeWordAudioBegin();
   if (ttsTask_ == nullptr) {
-    // 12 KB: the WebSockets TLS handshake runs on this task, not on the loop
-    // task (24 KB), and the PSRAM is not usable for task stacks.
-    if (xTaskCreate(&ttsTaskTrampoline, "VoiceTts", 12288, this, 1, &ttsTask_) != pdPASS) {
-      LOG_ERR("VOICE", "TTS task create failed");
+    // Internal stack only: a PSRAM-backed task stack crashes as soon as the
+    // worker touches NVS/flash (spi_flash_disable_interrupts_caches asserts on
+    // an external stack). Internal DRAM is fragmented by Wi-Fi/lwIP though,
+    // so use 8 KB on plain ws:// (the JSON body moved off the stack in
+    // TtsPlayer) and keep 12 KB where the wss:// TLS handshake needs it.
+    const bool tls = strncmp(CLOUD_CFG.relayUrl, "wss://", 6) == 0;
+    // 6 KB measured: an 8 KB request missed the largest free block by 12 bytes
+    // (8180); the TTS worker used ~3.6 KB of its 8 KB stack.
+    const uint32_t stackBytes = tls ? 12288 : 6144;
+    if (xTaskCreate(&ttsTaskTrampoline, "VoiceTts", stackBytes, this, 1, &ttsTask_) != pdPASS) {
+      if (wakeWordAudioEnd != nullptr) wakeWordAudioEnd();
+      LOG_ERR("VOICE", "TTS task create failed (stack=%u largest=%u)", static_cast<unsigned>(stackBytes),
+              static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)));
       ttsTask_ = nullptr;
       return;
     }
@@ -740,6 +776,29 @@ void VoiceActivity::stopTts() {
   // the full 120 s stream cap.
   for (int i = 0; i < 300 && !ttsDone_; ++i) delay(10);
   if (!ttsDone_) LOG_ERR("VOICE", "TTS stop timeout");
+#endif
+}
+
+void VoiceActivity::twinCollectState(DeviceTwin::StateData& state) {
+  if (state_ == State::Listening) {
+    DeviceTwin::copyAscii(state.device.audioState, sizeof(state.device.audioState), "listening");
+  }
+#if BOARD_HAS_SPEAKER
+  const bool speaking = ttsTask_ != nullptr && !ttsDone_;
+  if (speaking) {
+    DeviceTwin::copyAscii(state.device.audioState, sizeof(state.device.audioState), "speaking");
+    DeviceTwin::copyAscii(state.playback.tts, sizeof(state.playback.tts), "speaking");
+  }
+#endif
+}
+
+bool VoiceActivity::twinStopPlayback() {
+#if BOARD_HAS_SPEAKER
+  if (ttsTask_ == nullptr || ttsDone_) return false;
+  stopTts();
+  return true;
+#else
+  return false;
 #endif
 }
 
@@ -794,6 +853,11 @@ void VoiceActivity::settleRelaySuccess() {
   // summary label as a fake user turn.
   if (!summaryRound_) recordHistoryTurn();
   recorder_.close();
+  // The answer is complete, so release the relay socket before the TTS task
+  // asks for its internal stack. Wi-Fi/lwIP leave internal DRAM fragmented;
+  // the next round re-creates and warms the client in warmRelay()/ensureRelay().
+  relayClose();
+  relay_.reset();
   requestUpdate();
   startTtsReply();
 }
@@ -904,8 +968,9 @@ void VoiceActivity::startRecording(bool external) {
     return;
   }
   recorder_.setVadThreshold(VAD_RMS_THRESHOLD);
+  const uint32_t silenceStopMs = overlay_ ? OVERLAY_SILENCE_STOP_MS : SILENCE_STOP_MS;
   const bool began = external ? recorder_.beginExternal(HalMicrophone::SAMPLE_RATE, MAX_EXTERNAL_RECORD_SECONDS)
-                              : recorder_.begin(HalMicrophone::SAMPLE_RATE, MAX_RECORD_SECONDS, SILENCE_STOP_MS);
+                              : recorder_.begin(HalMicrophone::SAMPLE_RATE, MAX_RECORD_SECONDS, silenceStopMs);
   if (!began) {
     relayClose();
     relayRound_ = false;
@@ -916,7 +981,7 @@ void VoiceActivity::startRecording(bool external) {
     LOG_INF("VOICE", "listening (external PCM source, %u s cap)", static_cast<unsigned>(MAX_EXTERNAL_RECORD_SECONDS));
   } else {
     LOG_INF("VOICE", "listening (vad rms>=%d, stop after %u ms silence)", static_cast<int>(VAD_RMS_THRESHOLD),
-            static_cast<unsigned>(SILENCE_STOP_MS));
+            static_cast<unsigned>(silenceStopMs));
   }
 }
 
@@ -969,6 +1034,8 @@ void VoiceActivity::sendTextToRelay() {
     recordHistoryTurn();
   }
   LOG_INF("VOICE", "relay chat reply (%u bytes)", static_cast<unsigned>(relayReplyLen_));
+  relayClose();
+  relay_.reset();
   requestUpdate();
   startTtsReply();
 }
@@ -1421,6 +1488,26 @@ void VoiceActivity::loop() {
     return;
   }
 
+  // Wake overlay: after the round settles (command executed or failed), keep
+  // the indicator on screen briefly, then close and return to the screen
+  // underneath. With a spoken reply, wait until TTS has finished (bounded).
+  if (overlay_ && (state_ == State::Answer || state_ == State::Failed)) {
+    const uint32_t now = millis();
+    if (overlaySettledMs_ == 0) {
+      overlaySettledMs_ = now;
+      requestUpdate();
+    }
+    const uint32_t shownMs = now - overlaySettledMs_;
+    const uint32_t minShowMs = state_ == State::Answer ? 1200 : 1500;
+    // Wait for the spoken reply to finish before closing: onExit() stops TTS
+    // and deletes the worker, so an early exit would cut the answer off.
+    const bool ttsClear = state_ != State::Answer || ttsDone_;
+    if (shownMs >= minShowMs && ttsClear) {
+      finish();
+      return;
+    }
+  }
+
   // Hint placement and action binding follow one rule. mapLabels() puts the
   // "previous" label on the front-Left key and "next" on the front-Right key,
   // and swaps them when the nav axis is mirrored (frontButtonFollowOrientation
@@ -1823,8 +1910,49 @@ void VoiceActivity::loop() {
   }
 }
 
+void VoiceActivity::renderOverlay() {
+  // The frame of the activity underneath is still in the single framebuffer:
+  // never clearScreen() here, only draw the indicator box on top.
+  const int pageWidth = renderer.getScreenWidth();
+  const int pageHeight = renderer.getScreenHeight();
+  const int boxW = pageWidth - 32 > 320 ? 320 : pageWidth - 32;
+  const int boxH = 54;
+  const int x = (pageWidth - boxW) / 2;
+  const int y = pageHeight - boxH - 36;
+  renderer.fillRoundedRect(x, y, boxW, boxH, 10, Color::White);
+  renderer.drawRoundedRect(x, y, boxW, boxH, 2, 10, true);
+  const char* text;
+  switch (state_) {
+    case State::Listening:
+      text = tr(STR_VOICE_OVERLAY_REC);
+      break;
+    case State::Sending:
+      text = tr(STR_VOICE_OVERLAY_SENDING);
+      break;
+    case State::Answer:
+      text = tr(STR_VOICE_OVERLAY_DONE);
+      break;
+    case State::Failed:
+      text = tr(STR_VOICE_OVERLAY_FAILED);
+      break;
+    default:
+      text = tr(STR_VOICE_OVERLAY_REC);
+      break;
+  }
+  const int fontId = UI_12_FONT_ID;
+  const int tw = renderer.getTextWidth(fontId, text, EpdFontFamily::BOLD);
+  const int th = renderer.getLineHeight(fontId);
+  renderer.drawText(fontId, x + (boxW - tw) / 2, y + (boxH - th) / 2, text, true, EpdFontFamily::BOLD);
+  renderer.displayBuffer();
+}
+
 void VoiceActivity::render(RenderLock&&) {
-  LOG_DBG("VOICE", "render state=%d noteMode=%d", static_cast<int>(state_), noteContext_.valid ? 1 : 0);
+  LOG_DBG("VOICE", "render state=%d noteMode=%d overlay=%d", static_cast<int>(state_), noteContext_.valid ? 1 : 0,
+          overlay_ ? 1 : 0);
+  if (overlay_) {
+    renderOverlay();
+    return;
+  }
   renderer.clearScreen();
 
   const auto& metrics = UITheme::getInstance().getMetrics();

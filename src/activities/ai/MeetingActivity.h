@@ -28,6 +28,7 @@ class MeetingActivity final : public Activity {
   void onExit() override;
   void loop() override;
   void render(RenderLock&&) override;
+  bool allowVoiceWake() const override { return false; }
 
   // Debug: stream a PCM capture from the serial console (CMD:VOICE_RX) in
   // place of the microphone, so the relay path can be exercised without sound.

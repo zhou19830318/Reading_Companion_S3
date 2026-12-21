@@ -173,10 +173,12 @@ class VoiceSession:
         send_json: Callable[[str], None],
         start: SessionStart,
         on_finish: Callable[["VoiceSession"], None],
+        command_handler: Callable[[str, str], Awaitable[str | None]] | None = None,
     ) -> None:
         self.settings = settings
         self._send = send_json
         self._on_finish = on_finish
+        self._command_handler = command_handler
         self.request_id = start.requestId
         self.device_id = start.deviceId
         self.mode = start.mode
@@ -333,6 +335,37 @@ class VoiceSession:
             self._send(protocol.llm_final(self.request_id, self.session_id, SHORT_MEETING_NOTICE))
             await self._finish("success")
             return
+        # Phase 2 deterministic fast path: short navigation/stop utterances are
+        # validated, sent to the device, and answered from its real result
+        # before any LLM call. Only relay mode takes this path; dictation and
+        # meeting semantics are unchanged. Any handler exception falls back to
+        # the existing LLM pipeline.
+        if self.mode == "relay" and self._command_handler is not None:
+            decision: str | None = None
+            try:
+                decision = await self._command_handler(self.device_id, self._transcript or "")
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                log.warning(
+                    "voice command fast path failed; falling back to llm",
+                    extra={"requestId": self.request_id, "error": type(exc).__name__},
+                )
+                decision = None
+            if decision is not None:
+                if not self._transition(SessionState.LLM_RUNNING):
+                    return
+                self.marks.mark("t6")
+                self.seq += 1
+                self._send(protocol.llm_start(self.request_id, self.session_id))
+                self.marks.mark("t7")
+                self.seq += 1
+                self._send(protocol.llm_delta(self.request_id, self.session_id, decision, self.seq))
+                self.marks.mark("t8")
+                self.seq += 1
+                self._send(protocol.llm_final(self.request_id, self.session_id, decision, {}))
+                await self._finish("success")
+                return
         self._start_llm(meeting=self.mode == "meeting")
 
     async def handle_cancel(self, msg: SessionCancel) -> None:

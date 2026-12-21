@@ -28,6 +28,7 @@
 #include "SdFirmwareUpdateActivity.h"
 #include "SettingsList.h"
 #include "StatusBarSettingsActivity.h"
+#include "TwinSettings.h"
 #include "activities/network/WifiSelectionActivity.h"
 #include "activities/util/IntervalSelectionActivity.h"
 #include "activities/util/KeyTestActivity.h"
@@ -47,7 +48,9 @@ void SettingsActivity::rebuildSettingsLists() {
   // reader activity ran — otherwise the font-family picker shows stale list.
   sdFontSystem.refreshIfDirty();
 
+  keyedSettingCount = 0;
   for (auto& setting : getSettingsList(&sdFontSystem.registry())) {
+    if (setting.key != nullptr) ++keyedSettingCount;
     if (setting.category == StrId::STR_NONE_OPT) continue;
     if (setting.category == StrId::STR_CAT_DISPLAY) {
       displaySettings.push_back(setting);
@@ -107,7 +110,12 @@ void SettingsActivity::onEnter() {
 
   // Reset selection to first category; when opened from the reader, land on the
   // Reader (typography) category so the book's settings are immediately visible.
-  selectedCategoryIndex = embedded ? 1 : 0;
+  // ui.open may request a specific tab explicitly.
+  if (initialCategory >= 0 && initialCategory < categoryCount) {
+    selectedCategoryIndex = initialCategory;
+  } else {
+    selectedCategoryIndex = embedded ? 1 : 0;
+  }
   selectedSettingIndex = 0;
   preserveQuickResumeTimeoutOn =
       SETTINGS.quickResumeSleepScreen == CrossPointSettings::QUICK_RESUME_SLEEP_SCREEN::QUICK_RESUME_AFTER_TIMEOUT;
@@ -399,6 +407,56 @@ void SettingsActivity::openVolumePicker() {
 }
 #endif
 
+std::string SettingsActivity::settingValueText(const SettingInfo& setting) const {
+  if (setting.type == SettingType::TOGGLE && setting.valuePtr != nullptr) {
+    const bool value = SETTINGS.*(setting.valuePtr);
+    return value ? tr(STR_STATE_ON) : tr(STR_STATE_OFF);
+  }
+  if (setting.type == SettingType::ENUM && setting.valuePtr != nullptr && !setting.enumValues.empty()) {
+    const uint8_t value = SETTINGS.*(setting.valuePtr);
+    if (value < setting.enumValues.size()) return I18N.get(setting.enumValues[value]);
+    return "";
+  }
+  if (setting.type == SettingType::ENUM && setting.valueGetter) {
+    const uint8_t value = setting.valueGetter();
+    if (!setting.enumStringValues.empty() && value < setting.enumStringValues.size()) {
+      return setting.enumStringValues[value];
+    }
+    if (value < setting.enumValues.size()) return I18N.get(setting.enumValues[value]);
+    return "";
+  }
+  if (setting.type == SettingType::VALUE && setting.valuePtr != nullptr) {
+    if (setting.nameId == StrId::STR_TIME_TO_SLEEP) {
+      char valueBuffer[32];
+      if (SETTINGS.sleepTimeoutMinutes >= CrossPointSettings::SLEEP_TIMEOUT_NEVER_MINUTES) {
+        return tr(STR_SLEEP_NEVER);
+      }
+      snprintf(valueBuffer, sizeof(valueBuffer), tr(STR_SLEEP_TIMER_VALUE_FORMAT),
+               static_cast<unsigned int>(SETTINGS.*(setting.valuePtr)));
+      return valueBuffer;
+    }
+    if (setting.nameId == StrId::STR_VOLUME) {
+#if BOARD_HAS_SPEAKER
+      char valueBuffer[16];
+      snprintf(valueBuffer, sizeof(valueBuffer), tr(STR_VOLUME_VALUE_FORMAT),
+               static_cast<unsigned int>(SETTINGS.*(setting.valuePtr)));
+      return valueBuffer;
+#else
+      return "";
+#endif
+    }
+    return std::to_string(SETTINGS.*(setting.valuePtr));
+  }
+  if (setting.type == SettingType::STRING) {
+    if (setting.stringGetter) return setting.stringGetter();
+    if (setting.stringMaxLen > 0) {
+      const char* ptr = reinterpret_cast<const char*>(&SETTINGS) + setting.stringOffset;
+      return std::string(ptr, strnlen(ptr, setting.stringMaxLen));
+    }
+  }
+  return "";
+}
+
 void SettingsActivity::render(RenderLock&&) {
   renderer.clearScreen();
 
@@ -426,45 +484,7 @@ void SettingsActivity::render(RenderLock&&) {
                          metrics.verticalSpacing * 2)},
       settingsCount, selectedSettingIndex - 1,
       [&settings](int index) { return std::string(I18N.get(settings[index].nameId)); }, nullptr, nullptr,
-      [&settings](int i) {
-        const auto& setting = settings[i];
-        std::string valueText = "";
-        if (setting.type == SettingType::TOGGLE && setting.valuePtr != nullptr) {
-          const bool value = SETTINGS.*(setting.valuePtr);
-          valueText = value ? tr(STR_STATE_ON) : tr(STR_STATE_OFF);
-        } else if (setting.type == SettingType::ENUM && setting.valuePtr != nullptr) {
-          const uint8_t value = SETTINGS.*(setting.valuePtr);
-          valueText = I18N.get(setting.enumValues[value]);
-        } else if (setting.type == SettingType::ENUM && setting.valueGetter) {
-          const uint8_t value = setting.valueGetter();
-          if (!setting.enumStringValues.empty() && value < setting.enumStringValues.size()) {
-            valueText = setting.enumStringValues[value];
-          } else if (value < setting.enumValues.size()) {
-            valueText = I18N.get(setting.enumValues[value]);
-          }
-        } else if (setting.type == SettingType::VALUE && setting.valuePtr != nullptr) {
-          if (setting.nameId == StrId::STR_TIME_TO_SLEEP) {
-            char valueBuffer[32];
-            if (SETTINGS.sleepTimeoutMinutes >= CrossPointSettings::SLEEP_TIMEOUT_NEVER_MINUTES) {
-              valueText = tr(STR_SLEEP_NEVER);
-            } else {
-              snprintf(valueBuffer, sizeof(valueBuffer), tr(STR_SLEEP_TIMER_VALUE_FORMAT),
-                       static_cast<unsigned int>(SETTINGS.*(setting.valuePtr)));
-              valueText = valueBuffer;
-            }
-          } else if (setting.nameId == StrId::STR_VOLUME) {
-#if BOARD_HAS_SPEAKER
-            char valueBuffer[16];
-            snprintf(valueBuffer, sizeof(valueBuffer), tr(STR_VOLUME_VALUE_FORMAT),
-                     static_cast<unsigned int>(SETTINGS.*(setting.valuePtr)));
-            valueText = valueBuffer;
-#endif
-          } else {
-            valueText = std::to_string(SETTINGS.*(setting.valuePtr));
-          }
-        }
-        return valueText;
-      },
+      [this, &settings](int i) { return settingValueText(settings[i]); },
       true);
 
   // Draw help text
@@ -482,4 +502,135 @@ void SettingsActivity::render(RenderLock&&) {
 
   // Always use standard refresh for settings screen
   renderer.displayBuffer();
+}
+
+// ── digital-twin ui/settings hooks ─────────────────────────────────────────
+
+bool SettingsActivity::twinUiInfo(DeviceTwin::UiInfo& info) {
+  if (currentSettings == nullptr) rebuildSettingsLists();
+  DeviceTwin::copyAscii(info.menu, sizeof(info.menu), "settings");
+  DeviceTwin::copyUtf8(info.title, sizeof(info.title), tr(STR_SETTINGS_TITLE));
+  info.selectedIndex = selectedSettingIndex > 0 ? selectedSettingIndex - 1 : -1;
+  info.itemCount = settingsCount;
+  info.canBack = true;
+  return true;
+}
+
+DeviceTwin::UiActionStatus SettingsActivity::twinUiList(int32_t page, int32_t count,
+                                                        DeviceTwin::UiListPage& out) {
+  if (page < 1 || count < 1 || static_cast<size_t>(count) > DeviceTwin::Limit::kUiPageMaxItems) {
+    return DeviceTwin::UiActionStatus::InvalidParams;
+  }
+  if (currentSettings == nullptr) rebuildSettingsLists();
+  const int32_t total = settingsCount;
+  const int64_t offset = static_cast<int64_t>(page - 1) * count;
+  if (offset >= total && !(page == 1 && total == 0)) return DeviceTwin::UiActionStatus::OutOfRange;
+  out = DeviceTwin::UiListPage{};
+  DeviceTwin::copyAscii(out.menu, sizeof(out.menu), "settings");
+  DeviceTwin::copyUtf8(out.title, sizeof(out.title), tr(STR_SETTINGS_TITLE));
+  out.selectedIndex = selectedSettingIndex > 0 ? selectedSettingIndex - 1 : -1;
+  out.canBack = true;
+  out.page = page;
+  out.count = count;
+  out.total = total;
+  uint8_t written = 0;
+  for (int32_t index = static_cast<int32_t>(offset);
+       index < total && written < DeviceTwin::Limit::kUiPageMaxItems && written < count; ++index) {
+    const SettingInfo& setting = (*currentSettings)[static_cast<size_t>(index)];
+    auto& item = out.items[written++];
+    TwinSettings::settingRowId(setting, index, item.id, sizeof(item.id));
+    DeviceTwin::copyUtf8(item.label, sizeof(item.label), I18N.get(setting.nameId));
+    DeviceTwin::copyAscii(item.kind, sizeof(item.kind), setting.type == SettingType::ACTION ? "action" : "setting");
+    DeviceTwin::copyUtf8(item.value, sizeof(item.value), settingValueText(setting).c_str());
+  }
+  out.itemCount = written;
+  return DeviceTwin::UiActionStatus::Ok;
+}
+
+DeviceTwin::UiActionStatus SettingsActivity::twinUiSelect(const char* item, bool hasItem, int32_t index,
+                                                          bool hasIndex) {
+  if (currentSettings == nullptr) rebuildSettingsLists();
+  int targetRow = -1;
+  if (hasItem) {
+    if (item == nullptr || item[0] == '\0') return DeviceTwin::UiActionStatus::InvalidParams;
+    for (int i = 0; i < settingsCount; ++i) {
+      char id[DeviceTwin::Limit::kUiItem + 1] = {};
+      TwinSettings::settingRowId((*currentSettings)[static_cast<size_t>(i)], i, id, sizeof(id));
+      if (std::strcmp(id, item) == 0) {
+        targetRow = i;
+        break;
+      }
+    }
+    if (targetRow < 0) return DeviceTwin::UiActionStatus::InvalidParams;
+  } else if (hasIndex) {
+    if (index < 0 || index >= settingsCount) return DeviceTwin::UiActionStatus::OutOfRange;
+    targetRow = index;
+  } else {
+    return DeviceTwin::UiActionStatus::InvalidParams;
+  }
+  selectedSettingIndex = targetRow + 1;
+  toggleCurrentSetting();
+  requestUpdate();
+  return DeviceTwin::UiActionStatus::Ok;
+}
+
+DeviceTwin::UiActionStatus SettingsActivity::twinUiBack() {
+  if (selectedSettingIndex > 0) {
+    selectedSettingIndex = 0;
+    requestUpdate();
+    return DeviceTwin::UiActionStatus::Ok;
+  }
+  if (settingsDirty) {
+    SETTINGS.saveToFile();
+    settingsDirty = false;
+  }
+  if (embedded) {
+    finish();
+  } else {
+    onGoHome();
+  }
+  return DeviceTwin::UiActionStatus::Ok;
+}
+
+DeviceTwin::UiActionStatus SettingsActivity::twinUiOpenTarget(const char* target) {
+  if (target == nullptr || target[0] == '\0') return DeviceTwin::UiActionStatus::InvalidParams;
+  if (std::strcmp(target, "settings") == 0) {
+    requestUpdate();
+    return DeviceTwin::UiActionStatus::Ok;
+  }
+  const char* suffix = nullptr;
+  if (std::strncmp(target, "settings.", 9) == 0) {
+    suffix = target + 9;
+  } else if (std::strncmp(target, "settings:", 9) == 0) {
+    suffix = target + 9;
+  } else {
+    return DeviceTwin::UiActionStatus::NotAvailable;
+  }
+  const int category = TwinSettings::deviceCategoryIndex(suffix);
+  if (category < 0) return DeviceTwin::UiActionStatus::InvalidParams;
+  selectedCategoryIndex = category;
+  selectedSettingIndex = 0;
+  rebuildSettingsLists();
+  requestUpdate();
+  return DeviceTwin::UiActionStatus::Ok;
+}
+
+bool SettingsActivity::twinSettingsInfo(DeviceTwin::SettingsInfo& info) {
+  if (currentSettings == nullptr) rebuildSettingsLists();
+  info = DeviceTwin::SettingsInfo{};
+  info.available = true;
+  const StrId categoryId = categoryNames[selectedCategoryIndex];
+  DeviceTwin::copyAscii(info.category, sizeof(info.category), TwinSettings::categoryToken(categoryId));
+  info.categoryIndex = selectedCategoryIndex;
+  info.categoryCount = categoryCount;
+  info.selectedIndex = selectedSettingIndex > 0 ? selectedSettingIndex - 1 : -1;
+  info.itemCount = settingsCount;
+  info.settingCount = keyedSettingCount;
+  return true;
+}
+
+void SettingsActivity::twinOnSettingsChanged() {
+  rebuildSettingsLists();
+  if (selectedSettingIndex > settingsCount) selectedSettingIndex = settingsCount;
+  requestUpdate();
 }

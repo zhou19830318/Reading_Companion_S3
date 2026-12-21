@@ -70,6 +70,12 @@ void TtsPlayer::release() {}
 #include <cstring>
 
 namespace VoiceRelay {
+// Optional local wake-word hooks (src/wakeword/WakeWordDetector.cpp): weak so
+// builds without the detector link fine. While TTS plays, the detector must
+// release its model memory (the TTS task needs a 12 KB internal stack).
+extern "C" void wakeWordAudioBegin() __attribute__((weak));
+extern "C" void wakeWordAudioEnd() __attribute__((weak));
+
 namespace {
 // Device-side budgets. The relay synthesises in ~60-character segments and its
 // first frame lands 1.3–2.1 s after tts.start; 20 s covers a cold edge-tts dial.
@@ -124,6 +130,17 @@ size_t escapeInto(char* out, size_t cap, const char* in) {
   out[used] = '\0';
   return used;
 }
+
+// TtsPlayer::speak() has early returns (config/Wi-Fi/audio/OOM) before its own
+// wakeWordAudioBegin() call; callers also arm the hook before spawning the TTS
+// task so the main loop cannot re-arm MultiNet into the task-stack window.
+// Either way every speak() exit must release the busy flag, or wake detection
+// stays latched off after a failed reply.
+struct WakeWordAudioEndGuard {
+  ~WakeWordAudioEndGuard() {
+    if (wakeWordAudioEnd != nullptr) wakeWordAudioEnd();
+  }
+};
 }  // namespace
 
 uint8_t (*TtsPlayer::volumeSource_)() = nullptr;
@@ -156,6 +173,10 @@ const char* TtsPlayer::resultName(Result result) {
 void TtsPlayer::stop() { stopRequested_.store(true, std::memory_order_relaxed); }
 
 TtsPlayer::Result TtsPlayer::speak(const char* text, const char* lang) {
+  // Release the wake-word audio-busy latch on every exit path (including the
+  // config/Wi-Fi/audio/OOM returns below). The begin stays next to the socket
+  // setup so a direct early failure does not tear down an idle detector.
+  WakeWordAudioEndGuard wakeAudioEnd;
   if (text == nullptr || text[0] == '\0') return Result::Config;
   // A new stream is a new request: a stop aimed at the previous one must not
   // abort this one before it starts.
@@ -190,13 +211,19 @@ TtsPlayer::Result TtsPlayer::speak(const char* text, const char* lang) {
     LOG_ERR("TTS", "OOM: %u bytes", static_cast<unsigned>(TTS_JSON_CAP));
     return Result::Memory;
   }
-  char body[TTS_TEXT_CAP];
-  escapeInto(body, sizeof(body), text);
+  // Build the request in place in `json`: the old 1200-byte `body` local sat
+  // on the TTS task stack, whose headroom is now sized for plain ws:// turns.
+  const int prefix = snprintf(json.get(), TTS_JSON_CAP, "{\"type\":\"tts.start\",\"id\":1,\"text\":\"");
+  if (prefix <= 0 || static_cast<size_t>(prefix) >= TTS_JSON_CAP) {
+    LOG_ERR("TTS", "tts.start prefix failed (%d)", prefix);
+    return Result::Config;
+  }
+  size_t used = static_cast<size_t>(prefix);
+  used += escapeInto(json.get() + used, TTS_JSON_CAP - used, text);
   const char* language = (lang != nullptr && lang[0] != '\0') ? lang : "zh";
-  const int len = snprintf(json.get(), TTS_JSON_CAP,
-                           "{\"type\":\"tts.start\",\"id\":1,\"text\":\"%s\",\"lang\":\"%s\"}", body, language);
-  if (len <= 0 || static_cast<size_t>(len) >= TTS_JSON_CAP) {
-    LOG_ERR("TTS", "tts.start too long (%d)", len);
+  const int tail = snprintf(json.get() + used, TTS_JSON_CAP - used, "\",\"lang\":\"%s\"}", language);
+  if (tail <= 0 || used + static_cast<size_t>(tail) >= TTS_JSON_CAP) {
+    LOG_ERR("TTS", "tts.start too long (%u)", static_cast<unsigned>(used + (tail > 0 ? tail : 0)));
     return Result::Config;
   }
 
@@ -206,6 +233,7 @@ TtsPlayer::Result TtsPlayer::speak(const char* text, const char* lang) {
     LOG_ERR("TTS", "OOM: WebSocketsClient");
     return Result::Memory;
   }
+  if (wakeWordAudioBegin != nullptr) wakeWordAudioBegin();
 
   char auth[sizeof(CLOUD_CFG.relayToken) + 8];
   snprintf(auth, sizeof(auth), "Bearer %s", CLOUD_CFG.relayToken);

@@ -46,6 +46,32 @@ void MediaPlayerActivity::onExit() {
 
 bool MediaPlayerActivity::preventAutoSleep() { return MEDIA_PLAYER.isPlaying(); }
 
+void MediaPlayerActivity::twinCollectState(DeviceTwin::StateData& state) {
+  const MediaPlayer::State mp = MEDIA_PLAYER.state();
+  const bool playing = mp == MediaPlayer::State::Playing;
+  const bool paused = mp == MediaPlayer::State::Paused;
+  DeviceTwin::copyAscii(state.playback.music, sizeof(state.playback.music),
+                        playing ? "playing" : (paused ? "paused" : "idle"));
+  DeviceTwin::copyUtf8(state.playback.trackTitle, sizeof(state.playback.trackTitle), trackTitle.c_str());
+  state.playback.trackIndex = static_cast<int32_t>(index);
+  state.playback.trackCount = static_cast<int32_t>(items.size());
+  if (playing) {
+    DeviceTwin::copyAscii(state.device.audioState, sizeof(state.device.audioState), "playing");
+  }
+}
+
+bool MediaPlayerActivity::twinStopPlayback() {
+  const MediaPlayer::State mp = MEDIA_PLAYER.state();
+  if (mp != MediaPlayer::State::Playing && mp != MediaPlayer::State::Paused) {
+    return false;
+  }
+  MEDIA_PLAYER.stop();
+  failed = false;
+  lastStateValue = static_cast<uint8_t>(MEDIA_PLAYER.state());
+  requestUpdate();
+  return true;
+}
+
 void MediaPlayerActivity::startCurrent() {
   if (items.empty()) {
     failed = true;

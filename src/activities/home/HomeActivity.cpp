@@ -20,6 +20,95 @@
 #include "components/UITheme.h"
 #include "fontIds.h"
 
+namespace {
+
+const char* homeTitleText() {
+  const char* s = tr(STR_HOME);
+  if (s == nullptr) return "Home";
+  const auto* p = reinterpret_cast<const unsigned char*>(s);
+  if (p[0] == 0xC2 && p[1] == 0xAB) {
+    s += 2;
+  } else if (*s == '<') {
+    ++s;
+  }
+  while (*s == ' ') ++s;
+  return s;
+}
+
+const char* homeTileId(int tileIndex) {
+  switch (tileIndex) {
+    case 0:
+      return "files";
+    case 1:
+      return "recents";
+    case 2:
+      return "review";
+    case 3:
+      return "calendar";
+    case 4:
+      return "management";
+    case 5:
+      return "weread";
+    case 6:
+      return "markets";
+    case 7:
+      return "ai";
+#if defined(ONEPAGE_S3)
+    case 8:
+      return "multimedia";
+    case 9:
+      return "transfer";
+    case 10:
+      return "pigeon";
+    case 11:
+      return "settings";
+#else
+    case 8:
+      return "transfer";
+    case 9:
+      return "pigeon";
+    case 10:
+      return "settings";
+#endif
+    default:
+      return "";
+  }
+}
+
+bool homeTileIdMatches(int tileIndex, const char* item) {
+  if (item == nullptr) return false;
+  const char* id = homeTileId(tileIndex);
+  if (std::strcmp(id, item) == 0) return true;
+  switch (tileIndex) {
+    case 0:
+      return std::strcmp(item, "browse_files") == 0 || std::strcmp(item, "file_browser") == 0;
+    case 1:
+      return std::strcmp(item, "recent_books") == 0;
+    case 2:
+      return std::strcmp(item, "review_today") == 0 || std::strcmp(item, "vocabulary") == 0;
+    case 4:
+      return std::strcmp(item, "reading_management") == 0;
+    case 7:
+      return std::strcmp(item, "voice") == 0 || std::strcmp(item, "ai_hub") == 0 ||
+             std::strcmp(item, "ai_assistant") == 0;
+#if defined(ONEPAGE_S3)
+    case 9:
+      return std::strcmp(item, "file_transfer") == 0;
+    case 11:
+      return std::strcmp(item, "settings_menu") == 0 || std::strcmp(item, "system_settings") == 0;
+#else
+    case 8:
+      return std::strcmp(item, "file_transfer") == 0;
+    case 10:
+      return std::strcmp(item, "settings_menu") == 0 || std::strcmp(item, "system_settings") == 0;
+#endif
+    default:
+      return false;
+  }
+}
+
+}  // namespace
+
 void HomeActivity::buildMenu() {
   gridLabels = {tr(STR_BROWSE_FILES),
                 tr(STR_MENU_RECENT_BOOKS),
@@ -221,47 +310,51 @@ void HomeActivity::loop() {
     if (selectorIndex == 0) {
       if (bookCount > 0) onSelectBook(recentBooks[previewIndex].path);
     } else {
-      switch (indexToMenuItem(selectorIndex - 1)) {
-        case HomeMenuItem::FILE_BROWSER:
-          onFileBrowserOpen();
-          break;
-        case HomeMenuItem::RECENTS:
-          onRecentsOpen();
-          break;
-        case HomeMenuItem::REVIEW:
-          onReviewOpen();
-          break;
-        case HomeMenuItem::CALENDAR:
-          activityManager.goToCalendar();
-          break;
-        case HomeMenuItem::MANAGEMENT:
-          activityManager.goToReadingManagement();
-          break;
-        case HomeMenuItem::WEREAD:
-          activityManager.goToWeRead();
-          break;
-        case HomeMenuItem::MARKETS:
-          activityManager.goToMarkets();
-          break;
-        case HomeMenuItem::VOICE:
-          onVoiceOpen();
-          break;
-        case HomeMenuItem::MULTIMEDIA:
-          activityManager.goToMultimedia();
-          break;
-        case HomeMenuItem::FILE_TRANSFER:
-          onFileTransferOpen();
-          break;
-        case HomeMenuItem::PIGEON:
-          onPigeonOpen();
-          break;
-        case HomeMenuItem::SETTINGS_MENU:
-          onSettingsOpen();
-          break;
-        default:
-          break;
-      }
+      activateMenuItem(indexToMenuItem(selectorIndex - 1));
     }
+  }
+}
+
+void HomeActivity::activateMenuItem(HomeMenuItem item) {
+  switch (item) {
+    case HomeMenuItem::FILE_BROWSER:
+      onFileBrowserOpen();
+      break;
+    case HomeMenuItem::RECENTS:
+      onRecentsOpen();
+      break;
+    case HomeMenuItem::REVIEW:
+      onReviewOpen();
+      break;
+    case HomeMenuItem::CALENDAR:
+      activityManager.goToCalendar();
+      break;
+    case HomeMenuItem::MANAGEMENT:
+      activityManager.goToReadingManagement();
+      break;
+    case HomeMenuItem::WEREAD:
+      activityManager.goToWeRead();
+      break;
+    case HomeMenuItem::MARKETS:
+      activityManager.goToMarkets();
+      break;
+    case HomeMenuItem::VOICE:
+      onVoiceOpen();
+      break;
+    case HomeMenuItem::MULTIMEDIA:
+      activityManager.goToMultimedia();
+      break;
+    case HomeMenuItem::FILE_TRANSFER:
+      onFileTransferOpen();
+      break;
+    case HomeMenuItem::PIGEON:
+      onPigeonOpen();
+      break;
+    case HomeMenuItem::SETTINGS_MENU:
+      onSettingsOpen();
+      break;
+    default:
+      break;
   }
 }
 
@@ -344,3 +437,111 @@ void HomeActivity::onReviewOpen() { activityManager.goToReview(); }
 void HomeActivity::onVoiceOpen() { activityManager.goToAiAssistant(); }
 
 void HomeActivity::onPigeonOpen() { activityManager.goToPigeon(); }
+
+// ── digital-twin ui hooks ──────────────────────────────────────────────────
+
+bool HomeActivity::twinUiInfo(DeviceTwin::UiInfo& info) {
+  if (gridLabels.empty()) buildMenu();
+  const bool coverVisible = renderer.getScreenWidth() <= renderer.getScreenHeight();
+  const int tileCount = static_cast<int>(gridLabels.size());
+  const int total = tileCount + (coverVisible ? 1 : 0);
+  DeviceTwin::copyAscii(info.menu, sizeof(info.menu), "home");
+  DeviceTwin::copyUtf8(info.title, sizeof(info.title), homeTitleText());
+  int selected = coverVisible ? selectorIndex : (selectorIndex > 0 ? selectorIndex - 1 : 0);
+  if (selected < 0 || selected >= total) selected = total > 0 ? total - 1 : -1;
+  info.selectedIndex = selected;
+  info.itemCount = total;
+  info.canBack = false;
+  return true;
+}
+
+DeviceTwin::UiActionStatus HomeActivity::twinUiList(int32_t page, int32_t count,
+                                                     DeviceTwin::UiListPage& out) {
+  if (page < 1 || count < 1 || static_cast<size_t>(count) > DeviceTwin::Limit::kUiPageMaxItems) {
+    return DeviceTwin::UiActionStatus::InvalidParams;
+  }
+  if (gridLabels.empty()) buildMenu();
+  const bool coverVisible = renderer.getScreenWidth() <= renderer.getScreenHeight();
+  const int tileCount = static_cast<int>(gridLabels.size());
+  const int total = tileCount + (coverVisible ? 1 : 0);
+  const int64_t offset = static_cast<int64_t>(page - 1) * count;
+  if (offset >= total && !(page == 1 && total == 0)) return DeviceTwin::UiActionStatus::OutOfRange;
+
+  out = DeviceTwin::UiListPage{};
+  DeviceTwin::copyAscii(out.menu, sizeof(out.menu), "home");
+  DeviceTwin::copyUtf8(out.title, sizeof(out.title), homeTitleText());
+  int selected = coverVisible ? selectorIndex : (selectorIndex > 0 ? selectorIndex - 1 : 0);
+  if (selected < 0 || selected >= total) selected = total > 0 ? total - 1 : -1;
+  out.selectedIndex = selected;
+  out.canBack = false;
+  out.page = page;
+  out.count = count;
+  out.total = total;
+  uint8_t written = 0;
+  for (int64_t logical = offset; logical < total && written < count &&
+                                    written < DeviceTwin::Limit::kUiPageMaxItems;
+       ++logical) {
+    auto& item = out.items[written++];
+    if (coverVisible && logical == 0) {
+      DeviceTwin::copyAscii(item.id, sizeof(item.id), "preview");
+      const char* label = tr(STR_NO_RECENT_BOOKS);
+      if (!recentBooks.empty()) {
+        const int idx = (previewIndex >= 0 && previewIndex < static_cast<int>(recentBooks.size())) ? previewIndex : 0;
+        label = recentBooks[idx].title.c_str();
+      }
+      DeviceTwin::copyUtf8(item.label, sizeof(item.label), label);
+      DeviceTwin::copyAscii(item.kind, sizeof(item.kind), "book");
+    } else {
+      const int tileIndex = static_cast<int>(coverVisible ? logical - 1 : logical);
+      DeviceTwin::copyAscii(item.id, sizeof(item.id), homeTileId(tileIndex));
+      DeviceTwin::copyUtf8(item.label, sizeof(item.label), gridLabels[static_cast<size_t>(tileIndex)].c_str());
+      DeviceTwin::copyAscii(item.kind, sizeof(item.kind), "screen");
+    }
+  }
+  out.itemCount = written;
+  return DeviceTwin::UiActionStatus::Ok;
+}
+
+DeviceTwin::UiActionStatus HomeActivity::twinUiSelect(const char* item, bool hasItem, int32_t index,
+                                                       bool hasIndex) {
+  if (gridLabels.empty()) buildMenu();
+  const bool coverVisible = renderer.getScreenWidth() <= renderer.getScreenHeight();
+  const int tileCount = static_cast<int>(gridLabels.size());
+  const int total = tileCount + (coverVisible ? 1 : 0);
+  if (hasItem == hasIndex) return DeviceTwin::UiActionStatus::InvalidParams;
+
+  int logical = -1;
+  if (hasItem) {
+    if (item == nullptr || item[0] == '\0') return DeviceTwin::UiActionStatus::InvalidParams;
+    if (coverVisible && (std::strcmp(item, "preview") == 0 || std::strcmp(item, "continue_reading") == 0)) {
+      logical = 0;
+    } else {
+      for (int i = 0; i < tileCount; ++i) {
+        if (homeTileIdMatches(i, item)) {
+          logical = coverVisible ? i + 1 : i;
+          break;
+        }
+      }
+    }
+    if (logical < 0) return DeviceTwin::UiActionStatus::InvalidParams;
+  } else {
+    if (index < 0 || index >= total) return DeviceTwin::UiActionStatus::OutOfRange;
+    logical = index;
+  }
+
+  selectorIndex = coverVisible ? logical : logical + 1;
+  requestUpdate();
+  if (coverVisible && logical == 0) {
+    if (recentBooks.empty()) return DeviceTwin::UiActionStatus::NotAvailable;
+    const int idx = (previewIndex >= 0 && previewIndex < static_cast<int>(recentBooks.size())) ? previewIndex : 0;
+    onSelectBook(recentBooks[idx].path);
+    return DeviceTwin::UiActionStatus::Ok;
+  }
+  const int tileIndex = coverVisible ? logical - 1 : logical;
+  const HomeMenuItem menuItem = indexToMenuItem(tileIndex);
+  if (menuItem == HomeMenuItem::NONE) return DeviceTwin::UiActionStatus::NotAvailable;
+  activateMenuItem(menuItem);
+  return DeviceTwin::UiActionStatus::Ok;
+}
+
+DeviceTwin::UiActionStatus HomeActivity::twinUiBack() { return DeviceTwin::UiActionStatus::NotAvailable; }

@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <new>
 
 #include "activities/Activity.h"
 #include "util/ButtonNavigator.h"
@@ -53,6 +54,17 @@ class VoiceActivity final : public Activity {
   VoiceActivity(GfxRenderer& renderer, MappedInputManager& mappedInput);
   ~VoiceActivity() override;
 
+  // The activity object is several KB of plain state (transcript, history,
+  // note tables). Keeping it in internal DRAM fragmented the heap enough that
+  // the 12 KB TTS worker stack could no longer be allocated after a first
+  // voice round (xTaskCreate failed, so no spoken reply). Place it in PSRAM
+  // and fall back to internal DRAM only when PSRAM is exhausted.
+  static void* operator new(std::size_t size);
+  static void* operator new(std::size_t size, const std::nothrow_t&) noexcept;
+  static void operator delete(void* ptr) noexcept;
+  static void operator delete(void* ptr, std::size_t) noexcept;
+  static void operator delete(void* ptr, const std::nothrow_t&) noexcept;
+
   // Arms note mode before onEnter(): the transcript lands in the book's note
   // file instead of a reply round trip (see NoteContext). spineIndex/
   // pageNumber/pageCount mirror the progress triple (progress saves use the
@@ -79,6 +91,16 @@ class VoiceActivity final : public Activity {
   void render(RenderLock&&) override;
   bool preventAutoSleep() override;
   bool preventAutoUpdate() const override;
+  // The voice screen owns the microphone; a wake word must not stack another
+  // voice screen on top of itself.
+  bool allowVoiceWake() const override { return false; }
+
+  // ── digital-twin hooks ──────────────────────────────────────────────
+  // Reports listening/speaking audio state and stops the spoken reply in place
+  // (the `tts.stop` emergency path). stopTts() is BOARD_HAS_SPEAKER-guarded,
+  // so the C61 image compiles to a no-op.
+  void twinCollectState(DeviceTwin::StateData& state) override;
+  bool twinStopPlayback() override;
 
   // Question-input mode (AI-01): this screen is only a capture/keyboard
   // front-end for AskAiActivity. onEnter behaves like note mode (no radio, no
@@ -109,6 +131,12 @@ class VoiceActivity final : public Activity {
   // voice screen starts listening on its first tick instead of waiting for
   // another Confirm. Still paints the listening frame before powering the mic.
   void setAutoStartCapture(bool on) { autoStartCapture_ = on; }
+
+  // Overlay mode (wake word / power key): keep the current screen's frame and
+  // paint only a small REC / recognizing / done indicator on top of it. When
+  // the round trip settles, the indicator shows success briefly and the
+  // overlay closes, returning to the screen underneath.
+  void setOverlayMode(bool on) { overlay_ = on; }
 
   // Serial-console debug hook (CMD:VOICE_TX, main.cpp): stands in for the STT
   // step so one chat round trip can be reproduced without speaking. False when
@@ -166,6 +194,10 @@ class VoiceActivity final : public Activity {
   // Listening → Sending). Paired with Recorder::VOICED_MIN_MS so a
   // cough alone does not trigger a send.
   static constexpr uint32_t SILENCE_STOP_MS = 1500;
+  // Wake/power overlay rounds are short spoken commands: end 0.8 s after the
+  // last voiced chunk instead of 1.5 s to trim ~0.7 s off every command.
+  // Normal Voice/dictation captures keep SILENCE_STOP_MS.
+  static constexpr uint32_t OVERLAY_SILENCE_STOP_MS = 800;
   // Chunk-RMS speech threshold. Measured on this hardware: room floor 30-80
   // RMS, speech peaks near 9000 but most speech chunks sit below even 500 --
   // three real captures at 500 logged only 100-300 ms of voiced audio (under
@@ -259,6 +291,9 @@ class VoiceActivity final : public Activity {
 
   void fail(const char* reason);
   void resetRoundTrip();
+  // Wake overlay: draws the compact indicator without clearing the retained
+  // frame underneath (see setOverlayMode()).
+  void renderOverlay();
   // Stage row "Record > Transcribe > Send > Reply": the stage the round trip
   // is in is drawn bold, the rest regular. Answer for the active stage when
   // there is one, nullptr for the states where no stage is running.
@@ -358,6 +393,10 @@ class VoiceActivity final : public Activity {
   // Pigeon opt-in: return the transcript via KeyboardResult without editing.
   bool autoSendTranscript_ = false;
   bool autoStartCapture_ = false;
+  bool overlay_ = false;
+  // millis() when the overlay first showed its settled state (Answer/Failed);
+  // 0 while the round is still running.
+  uint32_t overlaySettledMs_ = 0;
   // NoteStore::append line scratch, same rationale as historyLine_ (an
   // escaped NTF1 line is at most LINE_CAP bytes; caller-owned PSRAM).
   char* noteLine_ = nullptr;

@@ -1,9 +1,11 @@
 # Name,   Type, SubType, Offset,  Size, Flags
-# Two equal OTA slots. The old 3.4 MB SPIFFS partition was never used (all web
-# assets are compiled in, user data lives on SD), so its space now belongs to
-# the app slots: 6.25 MiB -> 7.94 MiB each, ~2.3 MiB OTA headroom.
-nvs,      data, nvs,     0x9000,  0x5000,
-otadata,  data, ota,     0xe000,  0x2000,
-app0,     app,  ota_0,   0x10000, 0x7F0000,
-app1,     app,  ota_1,   0x800000,0x7F0000,
-coredump, data, coredump,0xFF0000,0x10000,
+# 16 MB flash. Two OTA app slots, a 2.125 MiB "model" partition holding the
+# packed ESP-SR models (srmodels.bin, see scripts/build_srmodels.py), and the
+# coredump partition. app0's offset stays 0x10000 so existing flashes keep
+# working once the new partition table and model image are written.
+nvs,      data, nvs,      0x9000,   0x5000,
+otadata,  data, ota,      0xE000,   0x2000,
+app0,     app,  ota_0,    0x10000,  0x6D0000,
+app1,     app,  ota_1,    0x6E0000, 0x6D0000,
+model,    data, 0x40,     0xDB0000, 0x220000,
+coredump, data, coredump, 0xFD0000, 0x10000,

@@ -11,7 +11,7 @@
 ```
 device ──WS /api/v1/voice/stream──▶ relay ── WSS ──▶ DashScope ASR (paraformer-realtime-v2)
                                       │
-                                      └── HTTPS SSE ─▶ DashScope LLM (qwen-flash, OpenAI-compatible)
+                                      └── HTTPS SSE ─▶ DashScope LLM (qwen3.8-flash, OpenAI-compatible)
 ```
 
 ## 协议（v1）

@@ -18,6 +18,8 @@
 #include <ReadingAggregate.h>
 #include <ReadingSessionFormat.h>
 #include <SPI.h>
+#include <TwinClient.h>
+#include <TwinService.h>
 #if BOARD_HAS_SPEAKER
 #include <TtsPlayer.h>
 #endif
@@ -26,6 +28,7 @@
 #include <builtinFonts/all.h>
 #include <esp32-hal-psram.h>
 #include <esp_heap_caps.h>
+#include <esp_random.h>
 #include <esp_task_wdt.h>
 #include <esp_timer.h>
 #include <sys/time.h>
@@ -33,11 +36,13 @@
 
 #include <cstdio>
 #include <cstring>
+#include <new>
 
 #include "CjkUiFontSystem.h"
 #include "CrossPointSettings.h"
 #include "CrossPointState.h"
 #include "HardwareSelfTest.h"
+#include "wakeword/WakeWordDetector.h"
 #if defined(ONEPAGE_C61) && defined(CONFIG_BT_ENABLED)
 #include "bluetooth/BleHidHost.h"
 #endif
@@ -50,6 +55,7 @@
 #include "SyncClient.h"
 #include "SyncOutbox.h"
 #include "SyncRunner.h"
+#include "WifiCredentialStore.h"
 #include "activities/Activity.h"
 #include "activities/ActivityManager.h"
 #include "activities/settings/SdFirmwareUpdateActivity.h"
@@ -69,6 +75,100 @@ FontDecompressor fontDecompressor;
 SdCardFontSystem sdFontSystem;
 FontCacheManager fontCacheManager(renderer.getFontMap(), renderer.getSdCardFonts());
 static unsigned long allowSleepAt = 0;
+
+// ── digital-twin control plane (v2 /api/v1/twin/stream) ────────────────
+// The host-testable Service owns the protocol/executor/state machine; the
+// device-only Client owns the WebSocket transport. Both run on the main loop
+// only. The control connection is only ever opened while Wi-Fi is already up —
+// it never powers the radio on for its own sake.
+// The Service is ~39 KB (state scratch, 12 KB state frame buffer, executor
+// command cache). Keeping it as a global .bss object cost a fifth of the
+// internal heap on S3 and made opening an EPUB panic in esp_phy; it is only
+// touched from the main loop, so it belongs in PSRAM.
+static DeviceTwin::Service* twinService = nullptr;
+DeviceTwin::Client twinClient;
+static char twinBootId[DeviceTwin::Limit::kBootId + 1] = {};
+static bool twinConfigured = false;
+// Local ESP-SR wake-word detector (S3 only). Armed with the same relay config
+// as the twin control plane; polled from the main loop while no capture owns
+// the microphone or the loop.
+static bool wakeWordEnabled = false;
+
+static void reconfigureWakeWord(bool haveRelay) {
+  if (!haveRelay) {
+    if (wakeWordEnabled) {
+      WakeWordDetector::getInstance().end();
+      wakeWordEnabled = false;
+      LOG_INF("WAKE", "local wake word disabled");
+    }
+    return;
+  }
+  if (!wakeWordEnabled) {
+    wakeWordEnabled = WakeWordDetector::getInstance().begin();
+    LOG_INF("WAKE", "local wake word %s", wakeWordEnabled ? "enabled" : "unavailable");
+  }
+}
+// State/executor pump cadence. The socket is driven every loop pass, but the
+// (SD-reading) state collector and command machine run at a modest interval.
+static constexpr unsigned long TWIN_POLL_MS = 200;
+static unsigned long lastTwinPollMs = 0;
+
+static DeviceTwin::Service* ensureTwinService() {
+  if (twinService != nullptr) return twinService;
+  void* mem = heap_caps_malloc(sizeof(DeviceTwin::Service), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  const bool psram = mem != nullptr;
+  if (mem == nullptr) {
+    mem = heap_caps_malloc(sizeof(DeviceTwin::Service), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  }
+  if (mem == nullptr) {
+    LOG_ERR("TWN", "OOM: twin service (%u bytes)", static_cast<unsigned>(sizeof(DeviceTwin::Service)));
+    return nullptr;
+  }
+  twinService = new (mem) DeviceTwin::Service();
+  LOG_INF("TWN", "service allocated in %s (%u bytes)", psram ? "PSRAM" : "internal heap",
+          static_cast<unsigned>(sizeof(DeviceTwin::Service)));
+  return twinService;
+}
+
+static void generateTwinBootId() {
+  if (twinBootId[0] != '\0') return;
+  const uint32_t r0 = esp_random(), r1 = esp_random(), r2 = esp_random(), r3 = esp_random();
+  snprintf(twinBootId, sizeof(twinBootId), "%08lx%08lx%08lx%08lx", static_cast<unsigned long>(r0),
+           static_cast<unsigned long>(r1), static_cast<unsigned long>(r2), static_cast<unsigned long>(r3));
+}
+
+// Re-read the relay config and (re)arm the twin control connection. Called at
+// boot, after serial RELAY/DEVICEID saves, and after a web /api/cloud save.
+// Idempotent: Client::configure() keeps a live socket when the values are
+// unchanged, and Service::configure() only runs when the config actually arms.
+void reconfigureTwin() {
+  CLOUD_CFG.load();
+  const bool have = SETTINGS.voiceRelayEnabled != 0 && CLOUD_CFG.relayUrl[0] != '\0' &&
+                    CLOUD_CFG.relayToken[0] != '\0' && CLOUD_CFG.relayDeviceId[0] != '\0';
+  reconfigureWakeWord(have);
+  if (!have) {
+    if (twinConfigured) {
+      twinClient.clearConfig();
+      twinConfigured = false;
+      LOG_INF("TWN", "control plane disabled (relay not configured)");
+    }
+    return;
+  }
+
+  DeviceTwin::Service* service = ensureTwinService();
+  if (service == nullptr) {
+    twinConfigured = false;
+    return;
+  }
+  generateTwinBootId();
+  twinClient.setService(service);
+  if (twinClient.configure(CLOUD_CFG.relayUrl, CLOUD_CFG.relayToken, CLOUD_CFG.relayDeviceId)) {
+    service->configure(CLOUD_CFG.relayDeviceId, twinBootId, &twinClient, &activityManager);
+    twinConfigured = true;
+  } else {
+    twinConfigured = false;
+  }
+}
 
 // Fonts
 EpdFont notoserif14RegularFont(&notoserif_14_regular);
@@ -375,7 +475,10 @@ void setupDisplayAndFonts(bool seamless = false) {
 // host kernel buffers the rest instead of losing it. Only this task touches
 // logSerial RX while voiceRxExpect > 0; the loop's line parser stays gated
 // until the ring is empty again, so VOICE_RX_END is never eaten as audio.
-static uint8_t vrxRing[16384];
+static constexpr size_t kVRXRingSize = 16384;  // power of two; indexed with &
+// Debug-only RX staging ring, kept in PSRAM: the 16 KB .bss array came out of
+// the internal heap that Wi-Fi/ESP-SR/EPUB layout need.
+static uint8_t* vrxRing = nullptr;
 static volatile size_t vrxHead = 0;
 static volatile size_t vrxTail = 0;
 static volatile size_t voiceRxExpect = 0;
@@ -418,32 +521,39 @@ static void vrxBufferedReset() {
 }
 
 static void vrxDrainTask(void*) {
-  static uint8_t tmp[2048];
   for (;;) {
     const size_t expect = voiceRxExpect;
     if (expect == 0) {
       vTaskDelay(pdMS_TO_TICKS(2));
       continue;
     }
+    uint8_t* ring = vrxRing;
+    if (ring == nullptr) {
+      vTaskDelay(pdMS_TO_TICKS(2));
+      continue;
+    }
     const size_t head = vrxHead;
-    const size_t free = sizeof(vrxRing) - (head - vrxTail);
+    const size_t freeBytes = kVRXRingSize - (head - vrxTail);
     const int avail = logSerial.available();
-    if (avail <= 0 || free == 0) {
+    if (avail <= 0 || freeBytes == 0) {
       vTaskDelay(pdMS_TO_TICKS(1));
       continue;
     }
-    const size_t n = std::min(std::min(static_cast<size_t>(avail), free), std::min(expect, sizeof(tmp)));
-    const size_t first = std::min(n, sizeof(vrxRing) - (head & (sizeof(vrxRing) - 1)));
+    const size_t n = std::min(std::min(static_cast<size_t>(avail), freeBytes), expect);
+    const size_t offset = head & (kVRXRingSize - 1);
+    const size_t first = std::min(n, kVRXRingSize - offset);
     vrxDrainBusy = true;
-    logSerial.readBytes(tmp, first);
-    memcpy(vrxRing + (head & (sizeof(vrxRing) - 1)), tmp, first);
-    if (n > first) {
-      logSerial.readBytes(tmp, n - first);
-      memcpy(vrxRing, tmp, n - first);
+    size_t got = logSerial.readBytes(ring + offset, first);
+    if (got == first && n > first) {
+      got += logSerial.readBytes(ring, n - first);
     }
     vrxDrainBusy = false;
-    vrxHead = head + n;
-    voiceRxExpect = expect - n;
+    if (got == 0) {
+      vTaskDelay(pdMS_TO_TICKS(1));
+      continue;
+    }
+    vrxHead = head + got;
+    voiceRxExpect = expect - got;
     voiceRxLastMs = millis();
   }
 }
@@ -536,6 +646,26 @@ void setup() {
   HalSystem::checkPanic();
 
   SETTINGS.loadFromFile();
+  // Persistent Wi-Fi while the screen is awake: connect to the last saved
+  // network at every boot/wake (deep sleep is a full reset) and hold the radio
+  // with WifiIdleManager so the 60 s idle teardown never runs. Voice capture,
+  // relay TTS and the digital-twin control socket therefore find Wi-Fi up
+  // without the WifiSelection popup. Deep sleep still powers the radio down.
+  {
+    WIFI_STORE.loadFromFile();
+    const WifiCredential* cred = nullptr;
+    const std::string& lastSsid = WIFI_STORE.getLastConnectedSsid();
+    if (!lastSsid.empty()) cred = WIFI_STORE.findCredential(lastSsid);
+    if (cred == nullptr && !WIFI_STORE.getCredentials().empty()) cred = &WIFI_STORE.getCredentials().front();
+    if (cred != nullptr) {
+      WiFi.persistent(false);
+      WiFi.mode(WIFI_STA);
+      WiFi.begin(cred->ssid.c_str(), cred->password.c_str());
+      LOG_INF("WIFI", "boot connect to saved network '%s'", cred->ssid.c_str());
+    }
+    WIFI_IDLE.arm();
+    WIFI_IDLE.hold();  // resident while awake; deep sleep tears the radio down
+  }
 #if BOARD_HAS_SPEAKER
   // Relay TTS reads the user's volume through this getter (the lib layer cannot
   // see CrossPointSettings). Registered once; every TtsPlayer picks up changes
@@ -551,6 +681,10 @@ void setup() {
   SETTINGS.frontButtonLeft = CrossPointSettings::FRONT_HW_LEFT;
   SETTINGS.frontButtonRight = CrossPointSettings::FRONT_HW_RIGHT;
 #endif
+  // Digital-twin control plane: arm the v2 control connection if the relay is
+  // configured. The socket is only opened once Wi-Fi is up (in the main loop),
+  // so offline reading never brings the radio up for the twin's sake.
+  reconfigureTwin();
   APP_STATE.loadFromFile();
   RECENT_BOOKS.loadFromFile();
   I18N.setLanguage(static_cast<Language>(SETTINGS.language));
@@ -709,6 +843,13 @@ void setup() {
   // Ensure we're not still holding the power button before leaving setup
   waitForPowerRelease();
   allowSleepAt = millis() + 2000;
+  vrxRing = static_cast<uint8_t*>(heap_caps_malloc(kVRXRingSize, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  if (vrxRing == nullptr) {
+    vrxRing = static_cast<uint8_t*>(heap_caps_malloc(kVRXRingSize, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+  }
+  if (vrxRing == nullptr) {
+    LOG_ERR("MAIN", "OOM: vrx ring (%u bytes)", static_cast<unsigned>(kVRXRingSize));
+  }
   xTaskCreate(vrxDrainTask, "vrxDrain", 3072, nullptr, 3, nullptr);
 }
 
@@ -795,6 +936,7 @@ void loop() {
 #if BOARD_HAS_TILT
   TILT.update(SETTINGS.tiltPageTurn, SETTINGS.orientation, activityManager.isReaderActivity());
 #endif
+  const unsigned long afterInputMs = millis();
 
   renderer.setFadingFix(SETTINGS.fadingFix);
   renderer.setRefreshCadence(SETTINGS.getRefreshFrequency());
@@ -840,13 +982,13 @@ void loop() {
       vrxBufferedReset();
     }
   }
-  if (voiceRxExpect > 0 || vrxHead != vrxTail) {
+  if ((voiceRxExpect > 0 || vrxHead != vrxTail) && vrxRing != nullptr) {
     static uint8_t carry = 0;
     static bool haveCarry = false;
     int16_t samples[1024];
     size_t ns = 0;
     while (vrxHead != vrxTail && ns < 1024) {
-      const uint8_t b = vrxRing[vrxTail & (sizeof(vrxRing) - 1)];
+      const uint8_t b = vrxRing[vrxTail & (kVRXRingSize - 1)];
       vrxTail++;
       if (haveCarry) {
         samples[ns++] = static_cast<int16_t>(static_cast<uint16_t>(carry) | (static_cast<uint16_t>(b) << 8));
@@ -912,6 +1054,7 @@ void loop() {
       }
     }
   }
+  const unsigned long beforeSerialMs = millis();
   if (voiceRxExpect == 0 && vrxDirectRemaining == 0 && vrxHead == vrxTail && logSerial.available() > 0) {
     String line = logSerial.readStringUntil('\n');
     if (line.startsWith("CMD:")) {
@@ -1254,6 +1397,78 @@ void loop() {
           heap_caps_free(raw);
           logSerial.println("SDTEST_END");
         }
+      } else if (cmd == "MEM") {
+        // Debug: on-demand heap snapshot (the periodic MEM log can be up to
+        // 10 s late during a long reader rebuild).
+        logSerial.printf("MEM free=%u min=%u max=%u intFree=%u intMax=%u dmaFree=%u psramFree=%u\n",
+                         static_cast<unsigned>(ESP.getFreeHeap()), static_cast<unsigned>(ESP.getMinFreeHeap()),
+                         static_cast<unsigned>(ESP.getMaxAllocHeap()),
+                         static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),
+                         static_cast<unsigned>(
+                             heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),
+                         static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_DMA)),
+                         static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)));
+      } else if (cmd == "DIAG") {
+        // Debug: persisted control settings + raw input/tilt hardware state.
+        uint8_t downMask = 0;
+        for (uint8_t b = 0; b <= HalGPIO::BTN_POWER; ++b) {
+          if (gpio.isPressed(b)) downMask |= static_cast<uint8_t>(1u << b);
+        }
+        logSerial.printf(
+            "DIAG cfg shortPwrBtn=%u tilt=%u sideLayout=%u longPressBtn=%u longPressMenu=%u orient=%u "
+            "frontFollow=%u frontMap=%u,%u,%u,%u voiceRelay=%u voiceAutoSend=%u sleepMin=%u sound=%u vol=%u\n",
+            SETTINGS.shortPwrBtn, SETTINGS.tiltPageTurn, SETTINGS.sideButtonLayout, SETTINGS.longPressButtonBehavior,
+            SETTINGS.longPressMenuFunction, SETTINGS.orientation, SETTINGS.frontButtonFollowOrientation,
+            SETTINGS.frontButtonBack, SETTINGS.frontButtonConfirm, SETTINGS.frontButtonLeft, SETTINGS.frontButtonRight,
+            SETTINGS.voiceRelayEnabled, SETTINGS.voiceAutoSend, SETTINGS.sleepTimeoutMinutes, SETTINGS.soundFeedback,
+            SETTINGS.volume);
+#if defined(ONEPAGE_S3) || defined(ONEPAGE_C61)
+        const int adcRaw = analogRead(InputManager::BUTTON_ADC_PIN);
+        const int adcMv = analogReadMilliVolts(InputManager::BUTTON_ADC_PIN);
+        logSerial.printf("DIAG input adcRaw=%d adcMv=%d up=%d down=%d power=%d usb=%d downMask=0x%02X\n", adcRaw, adcMv,
+                         digitalRead(InputManager::BTN_UP_PIN), digitalRead(InputManager::BTN_DOWN_PIN),
+                         digitalRead(InputManager::POWER_BUTTON_PIN), gpio.isUsbConnected() ? 1 : 0, downMask);
+#else
+        logSerial.printf("DIAG input downMask=0x%02X\n", downMask);
+#endif
+        logSerial.printf("DIAG tilt available=%d inReader=%d mode=%u\n", TILT.isAvailable() ? 1 : 0,
+                         activityManager.isReaderActivity() ? 1 : 0, SETTINGS.tiltPageTurn);
+      } else if (cmd.startsWith("SETOPT ")) {
+        // Debug: set one whitelisted persisted setting for hardware scenarios.
+        // Usage: CMD:SETOPT <key> <value>
+        String args = cmd.substring(7);
+        args.trim();
+        const int sp = args.indexOf(' ');
+        if (sp <= 0) {
+          logSerial.println("SETOPT bad args");
+        } else {
+          const String key = args.substring(0, sp);
+          const int value = args.substring(sp + 1).toInt();
+          bool ok = true;
+          if (key == "shortPwrBtn") {
+            SETTINGS.shortPwrBtn = static_cast<uint8_t>(value);
+          } else if (key == "tiltPageTurn") {
+            SETTINGS.tiltPageTurn = static_cast<uint8_t>(value);
+          } else if (key == "sideButtonLayout") {
+            SETTINGS.sideButtonLayout = static_cast<uint8_t>(value);
+          } else if (key == "longPressButtonBehavior") {
+            SETTINGS.longPressButtonBehavior = static_cast<uint8_t>(value);
+          } else if (key == "orientation") {
+            SETTINGS.orientation = static_cast<uint8_t>(value);
+          } else if (key == "frontButtonFollowOrientation") {
+            SETTINGS.frontButtonFollowOrientation = static_cast<uint8_t>(value);
+          } else if (key == "voiceAutoSend") {
+            SETTINGS.voiceAutoSend = static_cast<uint8_t>(value);
+          } else {
+            ok = false;
+          }
+          if (ok) {
+            const bool saved = SETTINGS.saveToFile();
+            logSerial.printf("SETOPT %s=%d saved=%d\n", key.c_str(), value, saved ? 1 : 0);
+          } else {
+            logSerial.printf("SETOPT unknown key %s\n", key.c_str());
+          }
+        }
       } else if (cmd == "GO_HOME") {
         // Debug: fresh home screen (selector resets to the preview tile), so
         // scripted tours can address grid tiles by counted Down presses.
@@ -1281,6 +1496,7 @@ void loop() {
           snprintf(CLOUD_CFG.relayDeviceId, sizeof(CLOUD_CFG.relayDeviceId), "%s", id);
           const bool ok = CLOUD_CFG.save();
           logSerial.printf("DEVICEID saved=%d id=%s\n", ok ? 1 : 0, CLOUD_CFG.relayDeviceId);
+          reconfigureTwin();
         } else {
           logSerial.println("DEVICEID bad id (1..39 chars)");
         }
@@ -1300,6 +1516,7 @@ void loop() {
             const bool ok = CLOUD_CFG.save();
             logSerial.printf("RELAY saved=%d url=%s tokenLen=%u\n", ok ? 1 : 0, CLOUD_CFG.relayUrl,
                              static_cast<unsigned>(token.length()));
+            reconfigureTwin();
           }
         } else {
           logSerial.println("RELAY bad args (RELAY <url>|<token>)");
@@ -1383,6 +1600,64 @@ void loop() {
         }
         POMODORO.start(static_cast<uint8_t>(work), static_cast<uint8_t>(brk));
         logSerial.printf("POMODORO started work=%u break=%u\n", work, brk);
+      } else if (cmd == "WAKE") {
+        // Debug: simulate a wake-word hit so the no-key voice capture path can
+        // be exercised without speaking (same trigger as ESP-SR detection).
+        WakeWordDetector::getInstance().suspend();
+        const bool ok = activityManager.triggerWakeVoice();
+        logSerial.printf("WAKE trigger %s\n", ok ? "accepted" : "rejected");
+      } else if (cmd == "WAKE_STATUS") {
+        auto& wd = WakeWordDetector::getInstance();
+        logSerial.printf("WAKE ready=%d enabled=%d chunks=%lu\n", wd.isReady() ? 1 : 0, wakeWordEnabled ? 1 : 0,
+                         static_cast<unsigned long>(wd.chunksProcessed()));
+      } else if (cmd.startsWith("WAKE_FEED_BEGIN ")) {
+        // Debug: inject 16 kHz mono PCM into MultiNet instead of the mic.
+        // Usage: CMD:WAKE_FEED_BEGIN <samples>, then CMD:WAKE_FEED <hex> lines
+        // (little-endian int16 bytes), then CMD:WAKE_FEED_END.
+        const unsigned long samples = static_cast<unsigned long>(cmd.substring(16).toInt());
+        const bool ok = samples > 0 && samples <= 16000UL * 30 && WakeWordDetector::getInstance().injectBegin(samples);
+        logSerial.printf("WAKE_FEED_BEGIN %s (%lu samples)\n", ok ? "ready" : "rejected", samples);
+      } else if (cmd.startsWith("WAKE_FEED ")) {
+        const String hex = cmd.substring(10);
+        const size_t n = hex.length();
+        if (n == 0 || (n & 1) != 0 || n > 2048) {
+          logSerial.println("WAKE_FEED rejected (bad hex length)");
+        } else {
+          int16_t samples[512];
+          size_t count = 0;
+          bool ok = true;
+          for (size_t i = 0; i < n && ok; i += 4) {
+            uint8_t bytes[2] = {0, 0};
+            for (size_t b = 0; b < 2 && i + b * 2 + 1 < n; b++) {
+              auto nib = [](char c) -> int {
+                if (c >= '0' && c <= '9') return c - '0';
+                if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+                if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+                return -1;
+              };
+              const int hi = nib(hex[i + b * 2]);
+              const int lo = nib(hex[i + b * 2 + 1]);
+              if (hi < 0 || lo < 0) {
+                ok = false;
+                break;
+              }
+              bytes[b] = static_cast<uint8_t>((hi << 4) | lo);
+            }
+            if (!ok) break;
+            samples[count++] =
+                static_cast<int16_t>(static_cast<uint16_t>(bytes[0]) | (static_cast<uint16_t>(bytes[1]) << 8));
+          }
+          if (!ok || count == 0) {
+            logSerial.println("WAKE_FEED rejected (bad hex)");
+          } else if (!WakeWordDetector::getInstance().injectPcm(samples, count)) {
+            logSerial.println("WAKE_FEED rejected (ring full or not armed)");
+          } else {
+            logSerial.printf("WAKE_FEED ok %u samples\n", static_cast<unsigned>(count));
+          }
+        }
+      } else if (cmd == "WAKE_FEED_END") {
+        WakeWordDetector::getInstance().injectEnd();
+        logSerial.println("WAKE_FEED_END ok");
       } else if (cmd.startsWith("VOICE_TX ")) {
         // Debug: stand in for the STT step — sends `text` as one chat round
         // trip so the gateway's answer can be captured from serial without
@@ -1424,6 +1699,8 @@ void loop() {
         const unsigned long samples = static_cast<unsigned long>(cmd.substring(9).toInt());
         if (samples == 0 || samples > 16000UL * 20) {
           logSerial.println("VOICE_RX rejected (samples out of range)");
+        } else if (vrxRing == nullptr) {
+          logSerial.println("VOICE_RX rejected (ring alloc failed)");
         } else if (!activityManager.injectAudioBegin()) {
           logSerial.println("VOICE_RX rejected (no idle voice/meeting capture)");
         } else {
@@ -1474,6 +1751,7 @@ void loop() {
       }
     }
   }
+  const unsigned long afterSerialMs = millis();
 
   // Check for any user activity (button press or release) or active background work
   static unsigned long lastActivityTime = millis();
@@ -1553,8 +1831,33 @@ void loop() {
     return;
   }
 
+  // Single short press of the power key opens voice capture from any
+  // wake-eligible screen. A long hold still sleeps (above). Screens that own
+  // the microphone (voice, meeting, keyboard dictation, Wi-Fi selection) report
+  // allowVoiceWake() false, and the screenshot combo (Power+Down) is handled
+  // earlier, so those gestures keep their meaning.
+  bool powerVoiceTriggered = false;
+#if defined(ONEPAGE_S3)
+  if (wakeWordEnabled && gpio.wasReleased(HalGPIO::BTN_POWER) && !activityManager.preventAutoUpdate() &&
+      activityManager.allowVoiceWake() &&
+      !(activityManager.isTopReaderActivity() && SETTINGS.shortPwrBtn == CrossPointSettings::SHORT_PWRBTN::FOOTNOTES) &&
+      gpio.getPowerButtonHeldTime() < SETTINGS.getPowerButtonDuration()) {
+    WakeWordDetector::getInstance().suspend();
+    if (activityManager.triggerWakeVoice()) {
+      powerVoiceTriggered = true;
+      LOG_INF("WAKE", "power key short press; opening voice capture");
+    }
+  }
+  if (wakeWordEnabled && gpio.wasReleased(HalGPIO::BTN_POWER) && !powerVoiceTriggered) {
+    LOG_INF("WAKE", "power release ignored: prevent=%d allow=%d topReader=%d shortPwr=%u held=%lu dur=%lu",
+            activityManager.preventAutoUpdate() ? 1 : 0, activityManager.allowVoiceWake() ? 1 : 0,
+            activityManager.isTopReaderActivity() ? 1 : 0, static_cast<unsigned>(SETTINGS.shortPwrBtn),
+            gpio.getPowerButtonHeldTime(), SETTINGS.getPowerButtonDuration());
+  }
+#endif
+
   // Refresh screen when power button is short-pressed with FORCE_REFRESH setting.
-  if (SETTINGS.shortPwrBtn == CrossPointSettings::SHORT_PWRBTN::FORCE_REFRESH &&
+  if (!powerVoiceTriggered && SETTINGS.shortPwrBtn == CrossPointSettings::SHORT_PWRBTN::FORCE_REFRESH &&
       mappedInputManager.wasReleased(MappedInputManager::Button::Power)) {
     LOG_DBG("MAIN", "Manual screen refresh triggered");
     RenderLock lock;
@@ -1579,7 +1882,74 @@ void loop() {
     activityManager.pushActivity(std::make_unique<PomodoroAlertActivity>(renderer, mappedInputManager, focusEvent));
   }
 
-  const unsigned long loopDuration = millis() - loopStartTime;
+  // Digital-twin control plane. The socket is driven every pass (async), but
+  // the state collector/executor run at a throttled cadence. Skipped entirely
+  // while a live mic capture is holding the loop (preventAutoUpdate), so a
+  // dial or render never starves the 8 ms I2S ring.
+  const unsigned long beforeTwinMs = millis();
+  unsigned long twinWsMs = 0;
+  unsigned long twinPollMs = 0;
+  if (twinConfigured && twinService != nullptr && !activityManager.preventAutoUpdate()) {
+    const unsigned long tw0 = millis();
+    twinClient.loop();
+    const unsigned long now = millis();
+    twinWsMs = now - tw0;
+    if (now - lastTwinPollMs >= TWIN_POLL_MS) {
+      lastTwinPollMs = now;
+      twinService->poll(now);
+      twinPollMs = millis() - now;
+    }
+  }
+  const unsigned long beforeWakeMs = millis();
+
+#if defined(ONEPAGE_S3)
+  // Local wake word (ESP-SR MultiNet, "小白"): the detector task streams the
+  // mic in the background; this loop only consumes its hit flag and suspends
+  // it while another consumer (voice capture, meeting, playback screen) owns
+  // the audio path. A hit opens the voice screen with capture already armed.
+  if (wakeWordEnabled) {
+    auto& wake = WakeWordDetector::getInstance();
+    if (!activityManager.preventAutoUpdate() && activityManager.allowVoiceWake() && !wake.isAudioBusy()) {
+      // Re-arm after a screen that needed the RAM (voice capture, audio/TTS
+      // output, Wi-Fi selection, keyboard): end() freed the MultiNet model and
+      // its task stack there. Defer the model load (~245 ms) while an activity
+      // transition is queued so the target's onEnter/render is not delayed
+      // behind a wake re-arm that the next loop iteration would immediately
+      // tear down again (Voice / non-wake screen) or only need afterwards.
+      if (!wake.isReady()) {
+        if (!activityManager.hasPendingTransition() && wake.begin()) LOG_INF("WAKE", "detector re-armed");
+      }
+      wake.resume();
+      if (wake.takeDetected()) {
+        LOG_INF("WAKE", "wake word detected; opening voice capture");
+        wake.suspend();
+        if (!activityManager.triggerWakeVoice()) {
+          LOG_INF("WAKE", "wake trigger rejected (activity busy)");
+        }
+      }
+    } else if (wake.isReady()) {
+      // Release the microphone and the model memory while another screen owns
+      // the device. Internal DRAM is the constraint: the detector's task stack
+      // and MultiNet data left too little contiguous heap for the 12 KB TTS
+      // task, which made spoken replies fail.
+      wake.suspend();
+      wake.end();
+    }
+  }
+#endif
+
+  const unsigned long afterWakeMs = millis();
+  const unsigned long loopDuration = afterWakeMs - loopStartTime;
+  static unsigned long lastSlowLogMs = 0;
+  if (loopDuration >= 60 && (lastSlowLogMs == 0 || afterWakeMs - lastSlowLogMs >= 150)) {
+    lastSlowLogMs = afterWakeMs;
+    LOG_INF("LOOP",
+            "slow total=%lu input=%lu pre=%lu serial=%lu act=%lu actLoop=%lu twinWs=%lu twinPoll=%lu wake=%lu "
+            "twinConn=%d",
+            loopDuration, afterInputMs - loopStartTime, beforeSerialMs - afterInputMs, afterSerialMs - beforeSerialMs,
+            beforeTwinMs - afterSerialMs, activityDuration, twinWsMs, twinPollMs, afterWakeMs - beforeWakeMs,
+            twinClient.connected() ? 1 : 0);
+  }
   if (loopDuration > maxLoopDuration) {
     maxLoopDuration = loopDuration;
     if (maxLoopDuration > 50) {
