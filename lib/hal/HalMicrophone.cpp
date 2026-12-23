@@ -262,11 +262,11 @@ bool HalMicrophone::read(int16_t* out, size_t maxSamples, size_t& samplesRead) {
     samplesRead += processBits(rawBuf, words, out + samplesRead, maxSamples - samplesRead);
   }
   if (maxSamples >= 1000 || timeouts > 0 || zeroReads > 0) {
-    LOG_INF("MIC", "poll want=%u got=%u ms=%lu drv=%u bytes=%u to=%u zero=%u ones=%u/%u", static_cast<unsigned>(maxSamples),
-            static_cast<unsigned>(samplesRead), static_cast<unsigned long>(millis() - t0),
-            static_cast<unsigned>(driverReads), static_cast<unsigned>(totalBytes), static_cast<unsigned>(timeouts),
-            static_cast<unsigned>(zeroReads), static_cast<unsigned>(totalOnes),
-            static_cast<unsigned>(totalBytes * 8));
+    LOG_INF("MIC", "poll want=%u got=%u ms=%lu drv=%u bytes=%u to=%u zero=%u ones=%u/%u",
+            static_cast<unsigned>(maxSamples), static_cast<unsigned>(samplesRead),
+            static_cast<unsigned long>(millis() - t0), static_cast<unsigned>(driverReads),
+            static_cast<unsigned>(totalBytes), static_cast<unsigned>(timeouts), static_cast<unsigned>(zeroReads),
+            static_cast<unsigned>(totalOnes), static_cast<unsigned>(totalBytes * 8));
   }
   return true;
 }

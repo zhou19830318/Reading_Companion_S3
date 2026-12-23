@@ -20,23 +20,22 @@ extern "C" {
 #endif
 
 /*
-esp_mn_node_t is a singly linked list which is used to manage speech commands. 
+esp_mn_node_t is a singly linked list which is used to manage speech commands.
 It is easy to add one speech command into linked list and remove one speech command from linked list.
 */
 
-
 /**
  * @brief Initialze the speech commands singly linked list.
- * 
+ *
  * @param multinet      The handle of multinet
  * @param model_data    The model data
- * 
+ *
  * @return
  *     - ESP_OK                  Success
  *     - ESP_ERR_NO_MEM          No memory
  *     - ESP_ERR_INVALID_STATE   The Speech Commands link has been initialized
  */
-esp_err_t esp_mn_commands_alloc(const esp_mn_iface_t *multinet, model_iface_data_t *model_data);
+esp_err_t esp_mn_commands_alloc(const esp_mn_iface_t* multinet, model_iface_data_t* model_data);
 
 /**
  * @brief Clear the speech commands linked list and free root node.
@@ -57,12 +56,12 @@ esp_err_t esp_mn_commands_free(void);
  *     - ESP_OK                  Success
  *     - ESP_ERR_INVALID_STATE   Fail
  */
-esp_err_t esp_mn_commands_add(int command_id, const char *string);
+esp_err_t esp_mn_commands_add(int command_id, const char* string);
 
 /**
  * @brief Add one speech commands with command string, command phonemes and command ID
  *        Please use multinet_g2p.py[esp-sr/tool/multinet_g2p.py] to generate phonemes from command string.
- * 
+ *
  * @param command_id    The command ID
  * @param string        The command string of the speech commands
  * @param phonemes      The phonemes of the speech commands
@@ -71,7 +70,7 @@ esp_err_t esp_mn_commands_add(int command_id, const char *string);
  *     - ESP_OK                  Success
  *     - ESP_ERR_INVALID_STATE   Fail
  */
-esp_err_t esp_mn_commands_phoneme_add(int command_id, const char *string, const char *phonemes);
+esp_err_t esp_mn_commands_phoneme_add(int command_id, const char* string, const char* phonemes);
 
 /**
  * @brief Modify one speech commands with new command string
@@ -83,7 +82,7 @@ esp_err_t esp_mn_commands_phoneme_add(int command_id, const char *string, const 
  *     - ESP_OK                  Success
  *     - ESP_ERR_INVALID_STATE   Fail
  */
-esp_err_t esp_mn_commands_modify(const char *old_string, const char *new_string);
+esp_err_t esp_mn_commands_modify(const char* old_string, const char* new_string);
 
 /**
  * @brief Remove one speech commands by command string
@@ -94,7 +93,7 @@ esp_err_t esp_mn_commands_modify(const char *old_string, const char *new_string)
  *     - ESP_OK                  Success
  *     - ESP_ERR_INVALID_STATE   Fail
  */
-esp_err_t esp_mn_commands_remove(const char *string);
+esp_err_t esp_mn_commands_remove(const char* string);
 
 /**
  * @brief Clear all speech commands in linked list
@@ -107,78 +106,78 @@ esp_err_t esp_mn_commands_clear(void);
 
 /**
  * @brief Get string of command from command_id
- * 
+ *
  * @param command_id    The command ID
- * 
+ *
  * @return
  *     - char*                   Success
  *     - NULL                    Fail
  */
-char *esp_mn_commands_get_string(int command_id);
+char* esp_mn_commands_get_string(int command_id);
 
 /**
- * @brief Get phrase from index, which is the depth from the phrase node to root node 
+ * @brief Get phrase from index, which is the depth from the phrase node to root node
  *
  * @warning: The first phrase index is 0, the second phrase index is 1, and so on.
- * 
+ *
  * @param index    The phrase index in speech commands list
- * 
+ *
  * @return
  *     - esp_mn_phrase_t*        Success
  *     - NULL                    Fail
  */
-esp_mn_phrase_t *esp_mn_commands_get_from_index(int index);
+esp_mn_phrase_t* esp_mn_commands_get_from_index(int index);
 
 /**
  * @brief Get phrase from command string
  *
  * @param string    The string of the command
- * 
+ *
  * @return
  *     - esp_mn_phrase_t*        Success
  *     - NULL                    Fail
  */
-esp_mn_phrase_t *esp_mn_commands_get_from_string(const char *string);
+esp_mn_phrase_t* esp_mn_commands_get_from_string(const char* string);
 
 /**
  * @brief Update the speech commands of MultiNet
- * 
- * @Warning: Must be used after [add/remove/modify/clear] function, 
+ *
+ * @Warning: Must be used after [add/remove/modify/clear] function,
  *           otherwise the language model of multinet can not be updated.
- * 
+ *
  * @return
  *     - NULL                 Success
  *     - others               The list of error phrase which can not be parsed by multinet.
  */
-esp_mn_error_t *esp_mn_commands_update();
+esp_mn_error_t* esp_mn_commands_update();
 
 /**
  * @brief Initialze the esp_mn_phrase_t struct by command id and command string .
  *
  * @return the pointer of esp_mn_phrase_t
  */
-esp_mn_phrase_t *esp_mn_phrase_alloc(int command_id, const char *string);
+esp_mn_phrase_t* esp_mn_phrase_alloc(int command_id, const char* string);
 
 /**
  * @brief Free esp_mn_phrase_t pointer.
- * 
+ *
  * @param phrase    The esp_mn_phrase_t pointer
  */
-void esp_mn_phrase_free(esp_mn_phrase_t *phrase);
+void esp_mn_phrase_free(esp_mn_phrase_t* phrase);
 
 /**
  * @brief Initialze the esp_mn_node_t struct by esp_mn_phrase_t pointer.
  *
  * @return the pointer of esp_mn_node_t
  */
-esp_mn_node_t *esp_mn_node_alloc(esp_mn_phrase_t *phrase);
+esp_mn_node_t* esp_mn_node_alloc(esp_mn_phrase_t* phrase);
 
 /**
  * @brief Free esp_mn_node_t pointer.
- * 
+ *
  * @param node    The esp_mn_node_free pointer
  */
-void esp_mn_node_free(esp_mn_node_t *node);
+void esp_mn_node_free(esp_mn_node_t* node);
 
 /**
  * @brief Print all commands in linked list.

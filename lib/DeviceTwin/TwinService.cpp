@@ -127,8 +127,8 @@ void Service::publishState(int64_t nowMs) {
   if (state_.canSendDelta()) {
     char eventId[Limit::kEventId + 1];
     state_.nextEventId(eventId, sizeof(eventId));
-    const size_t n = buildDelta(stateFrame_, sizeof(stateFrame_), deviceId_, state_, eventId, "",
-                                state_.pendingSections());
+    const size_t n =
+        buildDelta(stateFrame_, sizeof(stateFrame_), deviceId_, state_, eventId, "", state_.pendingSections());
     if (n > 0 && sendFrame(stateFrame_, n)) {
       state_.markDeltaSent();
       lastHeartbeatMs_ = nowMs;

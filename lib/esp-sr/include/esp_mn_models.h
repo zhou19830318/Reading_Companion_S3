@@ -1,8 +1,8 @@
 #pragma once
 #include "esp_mn_iface.h"
 
-//Contains declarations of all available speech recognion models. Pair this up with the right coefficients and you have a model that can recognize
-//a specific phrase or word.
+// Contains declarations of all available speech recognion models. Pair this up with the right coefficients and you have
+// a model that can recognize a specific phrase or word.
 
 #ifdef __cplusplus
 extern "C" {
@@ -10,18 +10,18 @@ extern "C" {
 /**
  * @brief Get the multinet handle from model name
  *
- * @param model_name   The name of model 
+ * @param model_name   The name of model
  * @returns The handle of multinet
  */
-esp_mn_iface_t *esp_mn_handle_from_name(char *model_name);
+esp_mn_iface_t* esp_mn_handle_from_name(char* model_name);
 
 /**
  * @brief Get the multinet language from model name
  *
- * @param model_name   The name of model 
+ * @param model_name   The name of model
  * @returns The language of multinet
  */
-char *esp_mn_language_from_name(char *model_name);
+char* esp_mn_language_from_name(char* model_name);
 
 /*
  Configure wake word to use based on what's selected in menuconfig.
@@ -33,10 +33,9 @@ char *esp_mn_language_from_name(char *model_name);
 #define MULTINET_MODEL_NAME "mn2_cn"
 
 #else
-#define MULTINET_COEFF      "COEFF_NULL"
+#define MULTINET_COEFF "COEFF_NULL"
 #define MULTINET_MODEL_NAME "NULL"
 #endif
-
 
 /* example
 

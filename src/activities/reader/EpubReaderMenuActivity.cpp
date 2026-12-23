@@ -267,9 +267,8 @@ DeviceTwin::UiActionStatus EpubReaderMenuActivity::twinUiList(int32_t page, int3
   out.count = count;
   out.total = total;
   uint8_t written = 0;
-  for (int32_t i = static_cast<int32_t>(offset); i < total && written < count &&
-                                                 written < DeviceTwin::Limit::kUiPageMaxItems;
-       ++i) {
+  for (int32_t i = static_cast<int32_t>(offset);
+       i < total && written < count && written < DeviceTwin::Limit::kUiPageMaxItems; ++i) {
     const MenuItem& row = menuItems[static_cast<size_t>(i)];
     auto& item = out.items[written++];
     DeviceTwin::copyAscii(item.id, sizeof(item.id), readerMenuActionId(row.action));
@@ -279,8 +278,7 @@ DeviceTwin::UiActionStatus EpubReaderMenuActivity::twinUiList(int32_t page, int3
       const uint8_t orientation = pendingOrientation < orientationLabels.size() ? pendingOrientation : 0;
       DeviceTwin::copyUtf8(item.value, sizeof(item.value), I18N.get(orientationLabels[orientation]));
     } else if (row.action == MenuAction::AUTO_PAGE_TURN) {
-      const uint8_t option =
-          selectedPageTurnOption < pageTurnLabels.size() ? selectedPageTurnOption : 0;
+      const uint8_t option = selectedPageTurnOption < pageTurnLabels.size() ? selectedPageTurnOption : 0;
       DeviceTwin::copyUtf8(item.value, sizeof(item.value), pageTurnLabels[option]);
     }
   }
@@ -289,7 +287,7 @@ DeviceTwin::UiActionStatus EpubReaderMenuActivity::twinUiList(int32_t page, int3
 }
 
 DeviceTwin::UiActionStatus EpubReaderMenuActivity::twinUiSelect(const char* item, bool hasItem, int32_t index,
-                                                                 bool hasIndex) {
+                                                                bool hasIndex) {
   if (hasItem == hasIndex) return DeviceTwin::UiActionStatus::InvalidParams;
   int row = -1;
   const int total = static_cast<int>(menuItems.size());

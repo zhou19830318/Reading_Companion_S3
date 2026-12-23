@@ -455,8 +455,7 @@ bool HomeActivity::twinUiInfo(DeviceTwin::UiInfo& info) {
   return true;
 }
 
-DeviceTwin::UiActionStatus HomeActivity::twinUiList(int32_t page, int32_t count,
-                                                     DeviceTwin::UiListPage& out) {
+DeviceTwin::UiActionStatus HomeActivity::twinUiList(int32_t page, int32_t count, DeviceTwin::UiListPage& out) {
   if (page < 1 || count < 1 || static_cast<size_t>(count) > DeviceTwin::Limit::kUiPageMaxItems) {
     return DeviceTwin::UiActionStatus::InvalidParams;
   }
@@ -478,8 +477,7 @@ DeviceTwin::UiActionStatus HomeActivity::twinUiList(int32_t page, int32_t count,
   out.count = count;
   out.total = total;
   uint8_t written = 0;
-  for (int64_t logical = offset; logical < total && written < count &&
-                                    written < DeviceTwin::Limit::kUiPageMaxItems;
+  for (int64_t logical = offset; logical < total && written < count && written < DeviceTwin::Limit::kUiPageMaxItems;
        ++logical) {
     auto& item = out.items[written++];
     if (coverVisible && logical == 0) {
@@ -502,8 +500,7 @@ DeviceTwin::UiActionStatus HomeActivity::twinUiList(int32_t page, int32_t count,
   return DeviceTwin::UiActionStatus::Ok;
 }
 
-DeviceTwin::UiActionStatus HomeActivity::twinUiSelect(const char* item, bool hasItem, int32_t index,
-                                                       bool hasIndex) {
+DeviceTwin::UiActionStatus HomeActivity::twinUiSelect(const char* item, bool hasItem, int32_t index, bool hasIndex) {
   if (gridLabels.empty()) buildMenu();
   const bool coverVisible = renderer.getScreenWidth() <= renderer.getScreenHeight();
   const int tileCount = static_cast<int>(gridLabels.size());

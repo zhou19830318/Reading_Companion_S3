@@ -15,10 +15,10 @@
 #define DL_LIB_MATRIX_H
 
 #ifdef ESP_PLATFORM
-#include "freertos/FreeRTOS.h"
-#include "freertos/task.h"
-#include "freertos/queue.h"
 #include "esp_system.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
+#include "freertos/task.h"
 #endif
 
 #ifdef __cplusplus
@@ -31,22 +31,22 @@ typedef float fptp_t;
 extern multi_heap_handle_t gst_heap;
 #endif
 
-//Flags for matrices
-#define DL_MF_FOREIGNDATA 1  /*< Matrix pointer and item data actually points to another matrix and should not be freed */
-#define DL_MF_FOREIGNITEM 2  /*< Only item data actually points to another matrix and should not be freed */
+// Flags for matrices
+#define DL_MF_FOREIGNDATA \
+  1 /*< Matrix pointer and item data actually points to another matrix and should not be freed */
+#define DL_MF_FOREIGNITEM 2 /*< Only item data actually points to another matrix and should not be freed */
 
 //'Normal' float matrix
 typedef struct {
-    int w;          /*< Width */
-    int h;          /*< Height */
-    int stride;     /*< Row stride, essentially how many items to skip to get to the same position in the next row */
-    int flags;      /*< Flags. OR of DL_MF_* values */
-    fptp_t *item;   /*< Pointer to item array */
+  int w;        /*< Width */
+  int h;        /*< Height */
+  int stride;   /*< Row stride, essentially how many items to skip to get to the same position in the next row */
+  int flags;    /*< Flags. OR of DL_MF_* values */
+  fptp_t* item; /*< Pointer to item array */
 } dl_matrix2d_t;
 
-//Macro to quickly access the raw items in a matrix
-#define DL_ITM(m, x, y) m->item[(x)+(y)*m->stride]
-
+// Macro to quickly access the raw items in a matrix
+#define DL_ITM(m, x, y) m->item[(x) + (y) * m->stride]
 
 /**
  * @brief Allocate a matrix
@@ -55,8 +55,7 @@ typedef struct {
  * @param h     Height of the matrix
  * @return The matrix, or NULL if out of memory
  */
-dl_matrix2d_t *dl_matrix_alloc(int w, int h);
-
+dl_matrix2d_t* dl_matrix_alloc(int w, int h);
 
 /**
  * @brief Free a matrix
@@ -64,7 +63,7 @@ dl_matrix2d_t *dl_matrix_alloc(int w, int h);
  *
  * @param m     Matrix to free
  */
-void dl_matrix_free(dl_matrix2d_t *m);
+void dl_matrix_free(dl_matrix2d_t* m);
 
 /**
  * @brief Zero out the matrix
@@ -72,7 +71,7 @@ void dl_matrix_free(dl_matrix2d_t *m);
  *
  * @param m     Matrix to zero
  */
-void dl_matrix_zero(dl_matrix2d_t *m);
+void dl_matrix_zero(dl_matrix2d_t* m);
 
 /**
  * @brief Copy the matrix into psram
@@ -80,7 +79,7 @@ void dl_matrix_zero(dl_matrix2d_t *m);
  *
  * @param m     Matrix to zero
  */
-dl_matrix2d_t *dl_matrix_copy_to_psram(const dl_matrix2d_t *m);
+dl_matrix2d_t* dl_matrix_copy_to_psram(const dl_matrix2d_t* m);
 
 /**
  * @brief Generate a new matrix using a range of items from an existing matrix.
@@ -95,13 +94,13 @@ dl_matrix2d_t *dl_matrix_copy_to_psram(const dl_matrix2d_t *m);
  * @param in    Old matrix (with foreign data) to re-use. Passing NULL will allocate a new matrix.
  * @return The resulting slice matrix, or NULL if out of memory
  */
-dl_matrix2d_t *dl_matrix_slice(const dl_matrix2d_t *src, int x, int y, int w, int h, dl_matrix2d_t *in);
+dl_matrix2d_t* dl_matrix_slice(const dl_matrix2d_t* src, int x, int y, int w, int h, dl_matrix2d_t* in);
 
 /**
  * @brief select a range of items from an existing matrix and flatten them into one dimension.
  *
  * @Warning The results are flattened in row-major order.
- *   
+ *
  * @param x     X-offset of the origin of the returned matrix within the sliced matrix
  * @param y     Y-offset of the origin of the returned matrix within the sliced matrix
  * @param w     Width of the resulting matrix
@@ -109,7 +108,7 @@ dl_matrix2d_t *dl_matrix_slice(const dl_matrix2d_t *src, int x, int y, int w, in
  * @param in    Old matrix to re-use. Passing NULL will allocate a new matrix.
  * @return  The resulting flatten matrix, or NULL if out of memory
  */
-dl_matrix2d_t *dl_matrix_flatten(const dl_matrix2d_t *src, int x, int y, int w, int h, dl_matrix2d_t *in);
+dl_matrix2d_t* dl_matrix_flatten(const dl_matrix2d_t* src, int x, int y, int w, int h, dl_matrix2d_t* in);
 
 /**
  * @brief Generate a matrix from existing floating-point data
@@ -119,8 +118,7 @@ dl_matrix2d_t *dl_matrix_flatten(const dl_matrix2d_t *src, int x, int y, int w, 
  * @param data  Data to populate matrix with
  * @return A newaly allocated matrix populated with the given input data, or NULL if out of memory.
  */
-dl_matrix2d_t *dl_matrix_from_data(int w, int h, int stride, const void *data);
-
+dl_matrix2d_t* dl_matrix_from_data(int w, int h, int stride, const void* data);
 
 /**
  * @brief Multiply a pair of matrices item-by-item: res=a*b
@@ -129,7 +127,7 @@ dl_matrix2d_t *dl_matrix_from_data(int w, int h, int stride, const void *data);
  * @param b     Second multiplicand
  * @param res   Multiplicated data. Can be equal to a or b to overwrite that.
  */
-void dl_matrix_mul(const dl_matrix2d_t *a, const dl_matrix2d_t *b, dl_matrix2d_t *res);
+void dl_matrix_mul(const dl_matrix2d_t* a, const dl_matrix2d_t* b, dl_matrix2d_t* res);
 
 /**
  * @brief Do a dotproduct of two matrices : res=a.b
@@ -138,7 +136,7 @@ void dl_matrix_mul(const dl_matrix2d_t *a, const dl_matrix2d_t *b, dl_matrix2d_t
  * @param b     Second multiplicand
  * @param res   Dotproduct data. *Must* be a *different* matrix from a or b!
  */
-void dl_matrix_dot(const dl_matrix2d_t *a, const dl_matrix2d_t *b, dl_matrix2d_t *res);
+void dl_matrix_dot(const dl_matrix2d_t* a, const dl_matrix2d_t* b, dl_matrix2d_t* res);
 
 /**
  * @brief Add a pair of matrices item-by-item: res=a-b
@@ -147,8 +145,7 @@ void dl_matrix_dot(const dl_matrix2d_t *a, const dl_matrix2d_t *b, dl_matrix2d_t
  * @param b     Second matrix
  * @param res   Added data. Can be equal to a or b to overwrite that.
  */
-void dl_matrix_add(const dl_matrix2d_t *a, const dl_matrix2d_t *b, dl_matrix2d_t *out);
-
+void dl_matrix_add(const dl_matrix2d_t* a, const dl_matrix2d_t* b, dl_matrix2d_t* out);
 
 /**
  * @brief Divide a pair of matrices item-by-item: res=a/b
@@ -157,7 +154,7 @@ void dl_matrix_add(const dl_matrix2d_t *a, const dl_matrix2d_t *b, dl_matrix2d_t
  * @param b     Second matrix
  * @param res   Divided data. Can be equal to a or b to overwrite that.
  */
-void dl_matrix_div(const dl_matrix2d_t *a, const dl_matrix2d_t *b, dl_matrix2d_t *out);
+void dl_matrix_div(const dl_matrix2d_t* a, const dl_matrix2d_t* b, dl_matrix2d_t* out);
 
 /**
  * @brief Subtract a matrix from another, item-by-item: res=a-b
@@ -166,7 +163,7 @@ void dl_matrix_div(const dl_matrix2d_t *a, const dl_matrix2d_t *b, dl_matrix2d_t
  * @param b     Second matrix
  * @param res   Subtracted data. Can be equal to a or b to overwrite that.
  */
-void dl_matrix_sub(const dl_matrix2d_t *a, const dl_matrix2d_t *b, dl_matrix2d_t *out);
+void dl_matrix_sub(const dl_matrix2d_t* a, const dl_matrix2d_t* b, dl_matrix2d_t* out);
 
 /**
  * @brief Add a constant to every item of the matrix
@@ -174,8 +171,7 @@ void dl_matrix_sub(const dl_matrix2d_t *a, const dl_matrix2d_t *b, dl_matrix2d_t
  * @param subj  Matrix to add the constant to
  * @param add   The constant
  */
-void dl_matrix_add_const(dl_matrix2d_t *subj, const fptp_t add);
-
+void dl_matrix_add_const(dl_matrix2d_t* subj, const fptp_t add);
 
 /**
  * @brief Concatenate the rows of two matrices into a new matrix
@@ -184,16 +180,16 @@ void dl_matrix_add_const(dl_matrix2d_t *subj, const fptp_t add);
  * @param b     Second matrix
  * @return A newly allocated array with as avlues a|b
  */
-dl_matrix2d_t *dl_matrix_concat(const dl_matrix2d_t *a, const dl_matrix2d_t *b);
+dl_matrix2d_t* dl_matrix_concat(const dl_matrix2d_t* a, const dl_matrix2d_t* b);
 
-dl_matrix2d_t *dl_matrix_concat_h( dl_matrix2d_t *a, const dl_matrix2d_t *b);
+dl_matrix2d_t* dl_matrix_concat_h(dl_matrix2d_t* a, const dl_matrix2d_t* b);
 
 /**
  * @brief Print the contents of a matrix to stdout. Used for debugging.
  *
  * @param a     The matrix to print.
  */
-void dl_printmatrix(const dl_matrix2d_t *a);
+void dl_printmatrix(const dl_matrix2d_t* a);
 
 /**
  * @brief Return the average square error given a correct and a test matrix.
@@ -205,9 +201,7 @@ void dl_printmatrix(const dl_matrix2d_t *a);
  * @param b     Second of the two matrices to compare
  * @return value indicating the relative difference between matrices
  */
-float dl_matrix_get_avg_sq_err(const dl_matrix2d_t *a, const dl_matrix2d_t *b);
-
-
+float dl_matrix_get_avg_sq_err(const dl_matrix2d_t* a, const dl_matrix2d_t* b);
 
 /**
  * @brief Check if two matrices have the same shape, that is, the same amount of rows and columns
@@ -216,8 +210,7 @@ float dl_matrix_get_avg_sq_err(const dl_matrix2d_t *a, const dl_matrix2d_t *b);
  * @param b     Second of the two matrices to compare
  * @return true if the two matrices are shaped the same, false otherwise.
  */
-int dl_matrix_same_shape(const dl_matrix2d_t *a, const dl_matrix2d_t *b);
-
+int dl_matrix_same_shape(const dl_matrix2d_t* a, const dl_matrix2d_t* b);
 
 /**
  * @brief Get a specific item from the matrix
@@ -229,9 +222,7 @@ int dl_matrix_same_shape(const dl_matrix2d_t *a, const dl_matrix2d_t *b);
  * @param y     Row address
  * @return Value in that position
  */
-inline static fptp_t dl_matrix_get(const dl_matrix2d_t *m, const int x, const int y) { 
-    return DL_ITM(m, x, y);
-}
+inline static fptp_t dl_matrix_get(const dl_matrix2d_t* m, const int x, const int y) { return DL_ITM(m, x, y); }
 
 /**
  * @brief Set a specific item in the matrix to the given value
@@ -243,15 +234,12 @@ inline static fptp_t dl_matrix_get(const dl_matrix2d_t *m, const int x, const in
  * @param y     Row address
  * @param val   Value to write to that position
  */
-inline static void dl_matrix_set(dl_matrix2d_t *m, const int x, const int y, fptp_t val) { 
-    DL_ITM(m, x, y)=val;
-}
+inline static void dl_matrix_set(dl_matrix2d_t* m, const int x, const int y, fptp_t val) { DL_ITM(m, x, y) = val; }
 
-void matrix_get_range(const dl_matrix2d_t *m, fptp_t *rmin, fptp_t *rmax);
+void matrix_get_range(const dl_matrix2d_t* m, fptp_t* rmin, fptp_t* rmax);
 
 #ifdef __cplusplus
 }
 #endif
 
 #endif
-

@@ -20,25 +20,16 @@
 extern "C" {
 #endif
 
-#define SAMPLE_RATE_HZ 16000      //Supports 32000, 16000, 8000
-#define VAD_FRAME_LENGTH_MS 30    //Supports 10ms, 20ms, 30ms
+#define SAMPLE_RATE_HZ 16000    // Supports 32000, 16000, 8000
+#define VAD_FRAME_LENGTH_MS 30  // Supports 10ms, 20ms, 30ms
 
 /**
  * @brief Sets the VAD operating mode. A more aggressive (higher mode) VAD is more
  * restrictive in reporting speech.
  */
-typedef enum {
-    VAD_MODE_0 = 0,
-    VAD_MODE_1,
-    VAD_MODE_2,
-    VAD_MODE_3,
-    VAD_MODE_4
-} vad_mode_t;
+typedef enum { VAD_MODE_0 = 0, VAD_MODE_1, VAD_MODE_2, VAD_MODE_3, VAD_MODE_4 } vad_mode_t;
 
-typedef enum {
-    VAD_SILENCE = 0,
-    VAD_SPEECH
-} vad_state_t;
+typedef enum { VAD_SILENCE = 0, VAD_SPEECH } vad_state_t;
 
 typedef void* vad_handle_t;
 
@@ -69,7 +60,7 @@ vad_handle_t vad_create(vad_mode_t vad_mode);
  *         - VAD_SPEECH  if voice is detected
  *
  */
-vad_state_t vad_process(vad_handle_t inst, int16_t *data, int sample_rate_hz, int one_frame_ms);
+vad_state_t vad_process(vad_handle_t inst, int16_t* data, int sample_rate_hz, int one_frame_ms);
 
 /**
  * @brief Free the VAD instance
@@ -82,23 +73,24 @@ vad_state_t vad_process(vad_handle_t inst, int16_t *data, int sample_rate_hz, in
 void vad_destroy(vad_handle_t inst);
 
 /*
-* Programming Guide:
-*
-* @code{c}
-* vad_handle_t vad_inst = vad_create(VAD_MODE_3, SAMPLE_RATE_HZ, VAD_FRAME_LENGTH_MS);     // Creates an instance to the VAD structure.
-*
-* while (1) {
-*    //Use buffer to receive the audio data from MIC.
-*    vad_state_t vad_state = vad_process(vad_inst, buffer);      // Feed samples to the VAD process and get the result.
-* }
-*
-* vad_destroy(vad_inst);   // Free the VAD instance at the end of whole VAD process
-*
-* @endcode
-*/
+ * Programming Guide:
+ *
+ * @code{c}
+ * vad_handle_t vad_inst = vad_create(VAD_MODE_3, SAMPLE_RATE_HZ, VAD_FRAME_LENGTH_MS);     // Creates an instance to
+ * the VAD structure.
+ *
+ * while (1) {
+ *    //Use buffer to receive the audio data from MIC.
+ *    vad_state_t vad_state = vad_process(vad_inst, buffer);      // Feed samples to the VAD process and get the result.
+ * }
+ *
+ * vad_destroy(vad_inst);   // Free the VAD instance at the end of whole VAD process
+ *
+ * @endcode
+ */
 
 #ifdef __cplusplus
 }
 #endif
 
-#endif //_ESP_VAD_H_
+#endif  //_ESP_VAD_H_

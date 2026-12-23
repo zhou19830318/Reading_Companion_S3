@@ -484,8 +484,7 @@ void SettingsActivity::render(RenderLock&&) {
                          metrics.verticalSpacing * 2)},
       settingsCount, selectedSettingIndex - 1,
       [&settings](int index) { return std::string(I18N.get(settings[index].nameId)); }, nullptr, nullptr,
-      [this, &settings](int i) { return settingValueText(settings[i]); },
-      true);
+      [this, &settings](int i) { return settingValueText(settings[i]); }, true);
 
   // Draw help text
   const bool opensPicker =
@@ -516,8 +515,7 @@ bool SettingsActivity::twinUiInfo(DeviceTwin::UiInfo& info) {
   return true;
 }
 
-DeviceTwin::UiActionStatus SettingsActivity::twinUiList(int32_t page, int32_t count,
-                                                        DeviceTwin::UiListPage& out) {
+DeviceTwin::UiActionStatus SettingsActivity::twinUiList(int32_t page, int32_t count, DeviceTwin::UiListPage& out) {
   if (page < 1 || count < 1 || static_cast<size_t>(count) > DeviceTwin::Limit::kUiPageMaxItems) {
     return DeviceTwin::UiActionStatus::InvalidParams;
   }

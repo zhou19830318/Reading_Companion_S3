@@ -20,12 +20,12 @@
 extern "C" {
 #endif
 
-#define NS_USE_SPIARM       0
-#define NS_FRAME_LENGTH_MS     10          //Supports 10ms, 20ms, 30ms
+#define NS_USE_SPIARM 0
+#define NS_FRAME_LENGTH_MS 10  // Supports 10ms, 20ms, 30ms
 
 /**
-* The Sampling frequency (Hz) must be 16000Hz
-*/
+ * The Sampling frequency (Hz) must be 16000Hz
+ */
 
 typedef void* ns_handle_t;
 
@@ -42,12 +42,12 @@ ns_handle_t ns_create(int frame_length);
 
 /**
  * @brief Creates an instance of the more powerful noise suppression algorithm.
- * 
+ *
  * @warning frame_length only supports be 10 ms.
  *
  * @param frame_length    The length of the audio processing can only be 10ms.
  * @param mode            0: Mild, 1: Medium, 2: Aggressive
- * @param sample_rate     The sample rate of the audio. 
+ * @param sample_rate     The sample rate of the audio.
  *
  * @return
  *         - NULL: Create failed
@@ -67,7 +67,7 @@ ns_handle_t ns_pro_create(int frame_length, int mode, int sample_rate);
  * @return None
  *
  */
-void ns_process(ns_handle_t inst, int16_t *indata, int16_t *outdata);
+void ns_process(ns_handle_t inst, int16_t* indata, int16_t* outdata);
 
 /**
  * @brief Free the NS instance
@@ -83,4 +83,4 @@ void ns_destroy(ns_handle_t inst);
 }
 #endif
 
-#endif //_ESP_NS_H_
+#endif  //_ESP_NS_H_

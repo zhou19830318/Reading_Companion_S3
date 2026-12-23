@@ -14,9 +14,8 @@ using namespace DeviceTwin;
 namespace {
 
 std::string makeCommand(const std::string& id, const std::string& action, const std::string& params = "{}",
-                        long long expected = 1, const std::string& boot = "boot-1",
-                        const std::string& device = "dev-1", int expires = 5000,
-                        const std::string& priority = "normal", bool confirm = false,
+                        long long expected = 1, const std::string& boot = "boot-1", const std::string& device = "dev-1",
+                        int expires = 5000, const std::string& priority = "normal", bool confirm = false,
                         const std::string& task = "task-1", const std::string& extra = "") {
   std::string s = "{";
   s += "\"type\":\"command.request\",\"protocol_version\":2";
@@ -340,8 +339,9 @@ TEST(TwinCodec, BuildsDeltaHeartbeatAndCommandFrames) {
   result.trackIndex = 0;
   result.hasTrackCount = true;
   result.trackCount = 12;
-  ASSERT_GT(buildCommandResult(buf, sizeof(buf), "dev-1", "boot-1", "cmd-1", "task-1", "succeeded", 2, 3, result, nullptr),
-            0u);
+  ASSERT_GT(
+      buildCommandResult(buf, sizeof(buf), "dev-1", "boot-1", "cmd-1", "task-1", "succeeded", 2, 3, result, nullptr),
+      0u);
   std::string res(buf);
   EXPECT_TRUE(has(res, "\"type\":\"command.result\""));
   EXPECT_TRUE(has(res, "\"status\":\"succeeded\""));
@@ -399,7 +399,7 @@ TEST(TwinCodec, ParsesCommandRequestStrictParamsAndEscapes) {
   EXPECT_TRUE(frame.request.index.numberInvalid);
   // index is only valid inside params, never at the root.
   ASSERT_TRUE(parseCommandJson(makeCommand("c-root-index", "reader.next_page", "{}", 1, "boot-1", "dev-1", 5000,
-                                            "normal", false, "task-1", ",\"index\":1"),
+                                           "normal", false, "task-1", ",\"index\":1"),
                                frame));
   EXPECT_TRUE(frame.request.hasUnknownField);
   EXPECT_TRUE(isSupportedOpenAction("app.open_ai"));
@@ -421,7 +421,7 @@ TEST(TwinCodec, ParsesCommandRequestStrictParamsAndEscapes) {
 
   // Unknown outer field is marked.
   ASSERT_TRUE(parseCommandJson(makeCommand("c-7", "reader.next_page", "{\"count\":1}", 1, "boot-1", "dev-1", 5000,
-                                            "normal", false, "task-1", ",\"surprise\":1"),
+                                           "normal", false, "task-1", ",\"surprise\":1"),
                                frame));
   EXPECT_TRUE(frame.request.hasUnknownField);
 }
@@ -447,13 +447,14 @@ TEST(TwinCodec, RejectsBadProtocolAndHandlesChunkedLongStrings) {
 
   // Long cancel reason also streams in chunks; it is truncated safely.
   std::string reason(600, 'r');
-  std::string cancel = "{\"type\":\"command.cancel\",\"protocol_version\":2,\"command_id\":\"c-1\",\"reason\":\"" +
-                       reason + "\"}";
+  std::string cancel =
+      "{\"type\":\"command.cancel\",\"protocol_version\":2,\"command_id\":\"c-1\",\"reason\":\"" + reason + "\"}";
   ASSERT_TRUE(parseRelayFrame(cancel.c_str(), cancel.size(), frame));
   EXPECT_EQ(frame.kind, RelayFrameKind::CommandCancel);
   EXPECT_EQ(std::strlen(frame.reason), 256u);
 
-  const char* cancelEsc = "{\"type\":\"command.cancel\",\"protocol_version\":2,\"command_id\":\"c-1\",\"reason\":\"a\\\"b\\n\"}";
+  const char* cancelEsc =
+      "{\"type\":\"command.cancel\",\"protocol_version\":2,\"command_id\":\"c-1\",\"reason\":\"a\\\"b\\n\"}";
   ASSERT_TRUE(parseRelayFrame(cancelEsc, std::strlen(cancelEsc), frame));
   EXPECT_STREQ(frame.reason, "a\"b\n");
 
@@ -462,7 +463,8 @@ TEST(TwinCodec, RejectsBadProtocolAndHandlesChunkedLongStrings) {
   EXPECT_EQ(frame.kind, RelayFrameKind::RequestSnapshot);
   EXPECT_STREQ(frame.reason, "connect");
 
-  const char* perr = "{\"type\":\"protocol.error\",\"protocol_version\":2,\"code\":\"BAD_PROTOCOL\",\"message\":\"dup\"}";
+  const char* perr =
+      "{\"type\":\"protocol.error\",\"protocol_version\":2,\"code\":\"BAD_PROTOCOL\",\"message\":\"dup\"}";
   ASSERT_TRUE(parseRelayFrame(perr, std::strlen(perr), frame));
   EXPECT_EQ(frame.kind, RelayFrameKind::ProtocolError);
   EXPECT_STREQ(frame.relayCode, "BAD_PROTOCOL");
@@ -539,15 +541,16 @@ TEST(TwinCodec, ParsesUiAndSettingsCommandParams) {
   EXPECT_EQ(parseAction(frame.request.action), Action::SettingsGet);
   EXPECT_STREQ(frame.request.keyValue, "volume");
 
-  ASSERT_TRUE(parseCommandJson(makeCommand("c-set-bool", "settings.set", "{\"key\":\"soundFeedback\",\"value\":true}"), frame));
+  ASSERT_TRUE(
+      parseCommandJson(makeCommand("c-set-bool", "settings.set", "{\"key\":\"soundFeedback\",\"value\":true}"), frame));
   EXPECT_EQ(parseAction(frame.request.action), Action::SettingsSet);
   ASSERT_EQ(frame.request.value.type, ParamValue::Type::Bool);
   EXPECT_EQ(frame.request.value.intValue, 1);
   ASSERT_TRUE(parseCommandJson(makeCommand("c-set-int", "settings.set", "{\"key\":\"volume\",\"value\":50}"), frame));
   ASSERT_EQ(frame.request.value.type, ParamValue::Type::Int);
   EXPECT_EQ(frame.request.value.intValue, 50);
-  ASSERT_TRUE(parseCommandJson(
-      makeCommand("c-set-str", "settings.set", "{\"key\":\"koUsername\",\"value\":\"alice\"}"), frame));
+  ASSERT_TRUE(parseCommandJson(makeCommand("c-set-str", "settings.set", "{\"key\":\"koUsername\",\"value\":\"alice\"}"),
+                               frame));
   ASSERT_EQ(frame.request.value.type, ParamValue::Type::String);
   EXPECT_STREQ(frame.request.valueString, "alice");
 }
@@ -670,9 +673,7 @@ class ExecutorTest : public ::testing::Test {
     return f;
   }
 
-  void submit(const RelayFrame& f, int64_t nowMs = 1000) {
-    executor_.submit(f.request, nowMs, nowMs, state_, host_);
-  }
+  void submit(const RelayFrame& f, int64_t nowMs = 1000) { executor_.submit(f.request, nowMs, nowMs, state_, host_); }
 
   void syncFromHost(TwinState& state, FakeHost& host) { state.apply(host.state); }
 
@@ -797,20 +798,21 @@ TEST_F(ExecutorTest, EnforcesBootTtlStaleVersionAndConfirmation) {
   EXPECT_TRUE(has(capture_.last(), "\"code\":\"DEVICE_NOT_ALLOWED\""));
 
   RelayFrame expired;
-  ASSERT_TRUE(parseCommandJson(makeCommand("c-exp", "reader.next_page", "{}", version_, "boot-1", "dev-1", 100), expired));
+  ASSERT_TRUE(
+      parseCommandJson(makeCommand("c-exp", "reader.next_page", "{}", version_, "boot-1", "dev-1", 100), expired));
   executor_.submit(expired.request, 1000, 1201, state_, host_);
   EXPECT_TRUE(has(capture_.last(), "\"code\":\"COMMAND_EXPIRED\""));
 
   RelayFrame confirm;
-  ASSERT_TRUE(parseCommandJson(makeCommand("c-confirm", "reader.next_page", "{}", version_, "boot-1", "dev-1", 5000,
-                                            "normal", true),
-                               confirm));
+  ASSERT_TRUE(parseCommandJson(
+      makeCommand("c-confirm", "reader.next_page", "{}", version_, "boot-1", "dev-1", 5000, "normal", true), confirm));
   submit(confirm, 1000);
   EXPECT_TRUE(has(capture_.last(), "\"code\":\"CONFIRMATION_REQUIRED\""));
 
   // tts.stop is emergency and ignores boot/expected version preconditions.
   RelayFrame stop;
-  ASSERT_TRUE(parseCommandJson(makeCommand("c-stop", "tts.stop", "{}", 999, "boot-old", "dev-1", 5000, "emergency"), stop));
+  ASSERT_TRUE(
+      parseCommandJson(makeCommand("c-stop", "tts.stop", "{}", 999, "boot-old", "dev-1", 5000, "emergency"), stop));
   submit(stop, 1000);
   EXPECT_TRUE(has(capture_.last(), "\"status\":\"succeeded\""));
   EXPECT_EQ(host_.stopCalls, 1);
@@ -875,9 +877,9 @@ TEST_F(ExecutorTest, MediaPlayReportsLibraryResultAndFailures) {
   submit(req("mp-extra", "media.play", "{\"index\":1,\"page\":2}"), 1000);
   EXPECT_TRUE(has(capture_.last(), "\"code\":\"INVALID_PARAMS\""));
   RelayFrame stopWithIndex;
-  ASSERT_TRUE(parseCommandJson(makeCommand("mp-on-stop", "tts.stop", "{\"index\":0}", 999, "boot-old", "dev-1", 5000,
-                                            "emergency", false),
-                               stopWithIndex));
+  ASSERT_TRUE(parseCommandJson(
+      makeCommand("mp-on-stop", "tts.stop", "{\"index\":0}", 999, "boot-old", "dev-1", 5000, "emergency", false),
+      stopWithIndex));
   submit(stopWithIndex, 1000);
   EXPECT_TRUE(has(capture_.last(), "\"code\":\"INVALID_PARAMS\""));
   EXPECT_EQ(static_cast<size_t>(host_.mediaPlayCalls), callsBefore);
@@ -941,9 +943,9 @@ TEST_F(ExecutorTest, MediaPlayQueryResolvesTrackAndReportsNotFound) {
   submit(req("mq-overflow", "media.play", overlong), 1000);
   EXPECT_TRUE(has(capture_.last(), "\"code\":\"INVALID_PARAMS\""));
   RelayFrame stopWithQuery;
-  ASSERT_TRUE(parseCommandJson(makeCommand("mq-on-stop", "tts.stop", "{\"query\":\"晴天\"}", 999, "boot-old", "dev-1",
-                                            5000, "emergency", false),
-                               stopWithQuery));
+  ASSERT_TRUE(parseCommandJson(
+      makeCommand("mq-on-stop", "tts.stop", "{\"query\":\"晴天\"}", 999, "boot-old", "dev-1", 5000, "emergency", false),
+      stopWithQuery));
   submit(stopWithQuery, 1000);
   EXPECT_TRUE(has(capture_.last(), "\"code\":\"INVALID_PARAMS\""));
   EXPECT_EQ(static_cast<size_t>(host_.mediaQueryCalls), queryCallsBefore);
@@ -1086,16 +1088,16 @@ TEST_F(ExecutorTest, LocalInputPreemptsActiveAndQueuedThenStopPreempts) {
   // Active navigation is preempted by tts.stop emergency command.
   state_.apply(host_.state);
   RelayFrame next{};
-  ASSERT_TRUE(parseCommandJson(makeCommand("b-1", "reader.next_page", "{}", static_cast<long long>(state_.version())), next));
+  ASSERT_TRUE(
+      parseCommandJson(makeCommand("b-1", "reader.next_page", "{}", static_cast<long long>(state_.version())), next));
   submit(next, 2000);
   executor_.poll(2010, state_, host_);
   ASSERT_TRUE(executor_.active());
 
   RelayFrame stop{};
-  ASSERT_TRUE(parseCommandJson(
-      makeCommand("b-stop", "tts.stop", "{}", static_cast<long long>(state_.version()), "boot-1", "dev-1", 5000,
-                  "emergency"),
-      stop));
+  ASSERT_TRUE(parseCommandJson(makeCommand("b-stop", "tts.stop", "{}", static_cast<long long>(state_.version()),
+                                           "boot-1", "dev-1", 5000, "emergency"),
+                               stop));
   submit(stop, 2020);
   EXPECT_FALSE(executor_.active());
   EXPECT_EQ(host_.stopCalls, 1);

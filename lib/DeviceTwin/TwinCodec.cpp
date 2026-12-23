@@ -286,8 +286,8 @@ enum FieldId : uint8_t {
 };
 
 bool isParamField(FieldId f) {
-  return f == F_Count || f == F_Page || f == F_Index || f == F_Target || f == F_Item || f == F_Key ||
-         f == F_Value || f == F_Category || f == F_Query;
+  return f == F_Count || f == F_Page || f == F_Index || f == F_Target || f == F_Item || f == F_Key || f == F_Value ||
+         f == F_Category || f == F_Query;
 }
 
 enum class FrameTag : uint8_t { RootObject, ParamsObject, Other };
@@ -765,8 +765,8 @@ bool parseCommandRequest(ParseCtx& c, RelayFrame& out) {
   out.request.paramsIsObject = c.fields[F_Params] == J_Object;
   out.request.paramsMalformed = c.paramsMalformedSeen;
   out.request.paramsHasUnknownKey = c.paramsHasUnknownKey;
-  out.request.paramsOverflow = c.overflow[F_Target] || c.overflow[F_Item] || c.overflow[F_Key] ||
-                               c.overflow[F_Value] || c.overflow[F_Category] || c.overflow[F_Query];
+  out.request.paramsOverflow = c.overflow[F_Target] || c.overflow[F_Item] || c.overflow[F_Key] || c.overflow[F_Value] ||
+                               c.overflow[F_Category] || c.overflow[F_Query];
   out.request.count = c.count;
   out.request.page = c.page;
   out.request.index = c.index;

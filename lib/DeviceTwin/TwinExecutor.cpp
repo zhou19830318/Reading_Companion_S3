@@ -534,7 +534,7 @@ void TwinExecutor::beginSyncCommand(CommandJob& job, TwinState& state) {
 }
 
 void TwinExecutor::finishSyncCommand(const CommandJob& job, const char* status, const char* errorCode,
-                                    const char* errorMessage, const CommandResultSummary& result, TwinState& state) {
+                                     const char* errorMessage, const CommandResultSummary& result, TwinState& state) {
   updateCacheTerminal(job, status, errorCode, errorMessage, job.acceptedStateVersion, state.version(), &result);
   sendResult(job.commandId, job.taskId, status, job.acceptedStateVersion, state.version(), result,
              errorCode != nullptr ? errorCode : "", errorMessage != nullptr ? errorMessage : "");
@@ -954,14 +954,12 @@ bool TwinExecutor::validate(const CommandRequestMsg& request, int64_t nowMs, int
   }
   // App navigation is idempotent and may follow a voice command while the
   // overlay's state is still settling, so it skips the exact-version gate.
-  const bool versionFree = job.action == Action::TtsStop || job.action == Action::MediaPlay ||
-                           job.action == Action::OpenCalendar || job.action == Action::GoHome ||
-                           job.action == Action::OpenBook || job.action == Action::OpenApp ||
-                           job.action == Action::ReaderMenu ||
-                           job.action == Action::UiList || job.action == Action::UiOpen ||
-                           job.action == Action::UiSelect || job.action == Action::UiBack ||
-                           job.action == Action::SettingsList || job.action == Action::SettingsGet ||
-                           job.action == Action::SettingsSet;
+  const bool versionFree =
+      job.action == Action::TtsStop || job.action == Action::MediaPlay || job.action == Action::OpenCalendar ||
+      job.action == Action::GoHome || job.action == Action::OpenBook || job.action == Action::OpenApp ||
+      job.action == Action::ReaderMenu || job.action == Action::UiList || job.action == Action::UiOpen ||
+      job.action == Action::UiSelect || job.action == Action::UiBack || job.action == Action::SettingsList ||
+      job.action == Action::SettingsGet || job.action == Action::SettingsSet;
   if (!versionFree && request.expectedStateVersion != stateVersion) {
     code = kErrStaleState;
     message = "expected_state_version does not match current state";
@@ -1181,8 +1179,8 @@ void TwinExecutor::submit(const CommandRequestMsg& request, int64_t receivedAtMs
 
     MediaPlayInfo info{};
     info.trackIndex = job.hasQuery ? -1 : job.mediaIndex;
-    const MediaPlayStatus status = job.hasQuery ? host.twinMediaPlayQuery(job.query, info)
-                                                : host.twinMediaPlay(job.mediaIndex, info);
+    const MediaPlayStatus status =
+        job.hasQuery ? host.twinMediaPlayQuery(job.query, info) : host.twinMediaPlay(job.mediaIndex, info);
     CommandResultSummary summary{};
     if (job.hasQuery) {
       summary.hasQuery = true;

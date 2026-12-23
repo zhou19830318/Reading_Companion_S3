@@ -36,9 +36,9 @@
 #include "multimedia/MultimediaActivity.h"
 #include "multimedia/MusicLibrary.h"
 #endif
+#include "TwinSettings.h"
 #include "network/CrossPointWebServerActivity.h"
 #include "pigeon/PigeonDeviceListActivity.h"
-#include "TwinSettings.h"
 #include "reader/ReaderActivity.h"
 #include "settings/OpdsServerListActivity.h"
 #include "settings/SettingsActivity.h"
@@ -224,8 +224,8 @@ void ActivityManager::loop() {
   // Deferred twin navigation/menu/media commands: run one per loop iteration
   // once the Voice screen (and its spoken reply) has closed, no transition is
   // pending, and the screen underneath is active again.
-  if (!transitioned && pendingTwinActionCount > 0 && currentActivity != nullptr &&
-      currentActivity->name != "Voice" && pendingAction == PendingAction::None && !pendingActivity) {
+  if (!transitioned && pendingTwinActionCount > 0 && currentActivity != nullptr && currentActivity->name != "Voice" &&
+      pendingAction == PendingAction::None && !pendingActivity) {
     PendingTwinAction pending = pendingTwinActions[0];
     for (size_t i = 1; i < pendingTwinActionCount; ++i) {
       pendingTwinActions[i - 1] = pendingTwinActions[i];
@@ -841,9 +841,8 @@ bool resolveLocalBook(const char* query, ResolvedBook& out) {
       }
       ++scanned;
       if (!hasBookFileExtension(child)) continue;
-      const int score =
-          std::min(twinFuzzyScore(q, normalizeTwinMatchText(stemOfPath(child))),
-                   twinFuzzyScore(q, normalizeTwinMatchText(baseNameOfPath(child))));
+      const int score = std::min(twinFuzzyScore(q, normalizeTwinMatchText(stemOfPath(child))),
+                                 twinFuzzyScore(q, normalizeTwinMatchText(baseNameOfPath(child))));
       if (score < bestScore) {
         bestScore = score;
         bestPath = child;
@@ -864,8 +863,7 @@ bool resolveLocalBook(const char* query, ResolvedBook& out) {
 }
 }  // namespace
 
-bool ActivityManager::enqueueTwinAction(const char* action, int32_t mediaIndex, const char* query,
-                                        const char* path) {
+bool ActivityManager::enqueueTwinAction(const char* action, int32_t mediaIndex, const char* query, const char* path) {
   if (action == nullptr || action[0] == '\0') return false;
   if (pendingTwinActionCount >= kMaxPendingTwinActions) return false;
   PendingTwinAction& slot = pendingTwinActions[pendingTwinActionCount++];
@@ -930,8 +928,7 @@ DeviceTwin::MediaPlayStatus ActivityManager::twinMediaPlay(int index, DeviceTwin
 #endif
 }
 
-DeviceTwin::MediaPlayStatus ActivityManager::twinMediaPlayQuery(const char* query,
-                                                                DeviceTwin::MediaPlayInfo& info) {
+DeviceTwin::MediaPlayStatus ActivityManager::twinMediaPlayQuery(const char* query, DeviceTwin::MediaPlayInfo& info) {
   info = DeviceTwin::MediaPlayInfo{};
   info.trackIndex = -1;
 #if defined(ONEPAGE_S3)
@@ -972,8 +969,7 @@ DeviceTwin::BookOpenStatus ActivityManager::twinOpenBook(const char* query, Devi
   return DeviceTwin::BookOpenStatus::Ok;
 }
 
-bool ActivityManager::applyTwinOpenAction(const char* action, int32_t mediaIndex, const char* query,
-                                          const char* path) {
+bool ActivityManager::applyTwinOpenAction(const char* action, int32_t mediaIndex, const char* query, const char* path) {
   if (std::strcmp(action, "app.open_book") == 0) {
     if (path != nullptr && path[0] != '\0') {
       goToReader(path);
@@ -1152,8 +1148,7 @@ DeviceTwin::UiActionStatus ActivityManager::applyUiOpenTargetNow(const char* tar
   }
 }
 
-DeviceTwin::UiActionStatus ActivityManager::twinUiSelect(const char* item, bool hasItem, int32_t index,
-                                                         bool hasIndex) {
+DeviceTwin::UiActionStatus ActivityManager::twinUiSelect(const char* item, bool hasItem, int32_t index, bool hasIndex) {
   if (currentActivity != nullptr && currentActivity->name == "Voice") {
     if (!enqueueTwinUiAction("ui.select", nullptr, item, index, hasItem, hasIndex)) {
       return DeviceTwin::UiActionStatus::NotAvailable;

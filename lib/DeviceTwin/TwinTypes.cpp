@@ -11,10 +11,14 @@ size_t utf8SeqLength(const unsigned char* p, size_t avail) {
   const unsigned char c = p[0];
   if (c < 0x80) return 1;
   size_t need = 0;
-  if (c >= 0xC2 && c <= 0xDF) need = 2;
-  else if (c >= 0xE0 && c <= 0xEF) need = 3;
-  else if (c >= 0xF0 && c <= 0xF4) need = 4;
-  else return 0;
+  if (c >= 0xC2 && c <= 0xDF)
+    need = 2;
+  else if (c >= 0xE0 && c <= 0xEF)
+    need = 3;
+  else if (c >= 0xF0 && c <= 0xF4)
+    need = 4;
+  else
+    return 0;
   if (avail < need) return 0;
   for (size_t i = 1; i < need; ++i) {
     if (!isCont(p[i])) return 0;
@@ -138,8 +142,8 @@ bool StateData::equalsSection(const StateData& other, uint32_t sectionMask) cons
   }
   if (sectionMask & kSectionPlayback) {
     if (!streq(playback.tts, other.playback.tts) || !streq(playback.music, other.playback.music) ||
-        !streq(playback.trackTitle, other.playback.trackTitle) ||
-        playback.trackIndex != other.playback.trackIndex || playback.trackCount != other.playback.trackCount) {
+        !streq(playback.trackTitle, other.playback.trackTitle) || playback.trackIndex != other.playback.trackIndex ||
+        playback.trackCount != other.playback.trackCount) {
       return false;
     }
   }
@@ -147,9 +151,9 @@ bool StateData::equalsSection(const StateData& other, uint32_t sectionMask) cons
     if (!capabilitiesEqual(*this, other)) return false;
   }
   if (sectionMask & kSectionUi) {
-    if (!streq(ui.screen, other.ui.screen) || !streq(ui.menu, other.ui.menu) ||
-        !streq(ui.title, other.ui.title) || ui.selectedIndex != other.ui.selectedIndex ||
-        ui.itemCount != other.ui.itemCount || ui.canBack != other.ui.canBack) {
+    if (!streq(ui.screen, other.ui.screen) || !streq(ui.menu, other.ui.menu) || !streq(ui.title, other.ui.title) ||
+        ui.selectedIndex != other.ui.selectedIndex || ui.itemCount != other.ui.itemCount ||
+        ui.canBack != other.ui.canBack) {
       return false;
     }
   }

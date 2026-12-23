@@ -148,7 +148,7 @@ Recorder::Event Recorder::poll() {
   int16_t chunkPeak = 0;
   for (size_t i = 0; i < got; i++) {
     const int32_t a = buffer_[samples_ + i] < 0 ? -static_cast<int32_t>(buffer_[samples_ + i])
-                                                 : static_cast<int32_t>(buffer_[samples_ + i]);
+                                                : static_cast<int32_t>(buffer_[samples_ + i]);
     if (a > chunkPeak) chunkPeak = static_cast<int16_t>(a > 32767 ? 32767 : a);
   }
   static uint32_t dbgChunkSeq = 0;

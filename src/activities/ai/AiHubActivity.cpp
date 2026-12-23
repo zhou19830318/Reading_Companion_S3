@@ -130,9 +130,8 @@ DeviceTwin::UiActionStatus AiHubActivity::twinUiList(int32_t page, int32_t count
   out.count = count;
   out.total = total;
   uint8_t written = 0;
-  for (int32_t i = static_cast<int32_t>(offset); i < total && written < count &&
-                                                 written < DeviceTwin::Limit::kUiPageMaxItems;
-       ++i) {
+  for (int32_t i = static_cast<int32_t>(offset);
+       i < total && written < count && written < DeviceTwin::Limit::kUiPageMaxItems; ++i) {
     auto& item = out.items[written++];
     DeviceTwin::copyAscii(item.id, sizeof(item.id), aiHubRowId(i));
     DeviceTwin::copyUtf8(item.label, sizeof(item.label), I18N.get(labels[i]));
@@ -143,8 +142,7 @@ DeviceTwin::UiActionStatus AiHubActivity::twinUiList(int32_t page, int32_t count
   return DeviceTwin::UiActionStatus::Ok;
 }
 
-DeviceTwin::UiActionStatus AiHubActivity::twinUiSelect(const char* item, bool hasItem, int32_t index,
-                                                        bool hasIndex) {
+DeviceTwin::UiActionStatus AiHubActivity::twinUiSelect(const char* item, bool hasItem, int32_t index, bool hasIndex) {
   if (hasItem == hasIndex) return DeviceTwin::UiActionStatus::InvalidParams;
   int row = -1;
   if (hasItem) {

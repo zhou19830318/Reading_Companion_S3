@@ -11,30 +11,29 @@ extern "C" {
 /**
  * @brief Get the wakenet handle from model name
  *
- * @param model_name   The name of model 
+ * @param model_name   The name of model
  * @returns The handle of wakenet
  */
-const esp_wn_iface_t *esp_wn_handle_from_name(const char *model_name);
+const esp_wn_iface_t* esp_wn_handle_from_name(const char* model_name);
 
 /**
  * @brief Get the wake word name from model name
  *
- * @param model_name   The name of model 
+ * @param model_name   The name of model
  * @returns The wake word name, like "alexa","hilexin","xiaoaitongxue"
  */
-char* esp_wn_wakeword_from_name(const char *model_name);
+char* esp_wn_wakeword_from_name(const char* model_name);
 
 // /**
 //  * @brief Get the model coeff from model name
 //  *
-//  * @Warning: retuen model_coeff_getter_t, when chip is ESP32, 
+//  * @Warning: retuen model_coeff_getter_t, when chip is ESP32,
 //  *           return string for other chips
-//  * 
-//  * @param model_name   The name of model 
+//  *
+//  * @param model_name   The name of model
 //  * @returns The handle of wakenet
 //  */
 // void *esp_wn_coeff_from_name(char *model_name);
-
 
 #if defined CONFIG_USE_WAKENET
 /*
@@ -50,36 +49,30 @@ char* esp_wn_wakeword_from_name(const char *model_name);
 #define WAKENET_MODEL_NAME "wn5_hilexinX2"
 #define WAKENET_COEFF get_coeff_hilexin_wn5X2
 
-
 #elif CONFIG_SR_WN_WN5X3_HILEXIN
 #include "hilexin_wn5X3.h"
 #define WAKENET_MODEL_NAME "wn5_hilexinX3"
 #define WAKENET_COEFF get_coeff_hilexin_wn5X3
-
 
 #elif CONFIG_SR_WN_WN5_NIHAOXIAOZHI
 #include "nihaoxiaozhi_wn5.h"
 #define WAKENET_MODEL_NAME "wn5_nihaoxiaozhi"
 #define WAKENET_COEFF get_coeff_nihaoxiaozhi_wn5
 
-
 #elif CONFIG_SR_WN_WN5X2_NIHAOXIAOZHI
 #include "nihaoxiaozhi_wn5X2.h"
 #define WAKENET_MODEL_NAME "wn5_nihaoxiaozhiX2"
 #define WAKENET_COEFF get_coeff_nihaoxiaozhi_wn5X2
-
 
 #elif CONFIG_SR_WN_WN5X3_NIHAOXIAOZHI
 #include "nihaoxiaozhi_wn5X3.h"
 #define WAKENET_MODEL_NAME "wn5_nihaoxiaozhiX3"
 #define WAKENET_COEFF get_coeff_nihaoxiaozhi_wn5X3
 
-
 #elif CONFIG_SR_WN_WN5X3_NIHAOXIAOXIN
 #include "nihaoxiaoxin_wn5X3.h"
 #define WAKENET_MODEL_NAME "wn5_nihaoxiaoxinX3"
 #define WAKENET_COEFF get_coeff_nihaoxiaoxin_wn5X3
-
 
 #elif CONFIG_SR_WN_WN5X3_HIJESON
 #include "hijeson_wn5X3.h"

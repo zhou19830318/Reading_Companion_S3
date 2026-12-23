@@ -15,8 +15,9 @@
 #define DL_LIB_MATRIXQ8_H
 
 #include <stdint.h>
-#include "dl_lib_matrix.h"
+
 #include "dl_lib.h"
+#include "dl_lib_matrix.h"
 #include "dl_lib_matrixq.h"
 
 #ifdef __cplusplus
@@ -26,17 +27,17 @@ extern "C" {
 typedef int8_t q8tp_t;
 
 typedef struct {
-    int w;
-    int h;
-    int stride; //Normally equals h, not w!
-    int flags;
-    int exponent; //The values in items should be multiplied by pow(2,exponent) to get the real values.
-    q8tp_t *itemq;
+  int w;
+  int h;
+  int stride;  // Normally equals h, not w!
+  int flags;
+  int exponent;  // The values in items should be multiplied by pow(2,exponent) to get the real values.
+  q8tp_t* itemq;
 } dl_matrix2dq8_t;
 
 #define DL_Q8TP_SHIFT 7
-#define DL_Q8TP_RANGE ((1<<DL_Q8TP_SHIFT)-1)
-#define DL_ITMQ8(m, x, y) m->itemq[(y)+(x)*m->stride]
+#define DL_Q8TP_RANGE ((1 << DL_Q8TP_SHIFT) - 1)
+#define DL_ITMQ8(m, x, y) m->itemq[(y) + (x) * m->stride]
 
 /**
  * @brief Allocate a matrix
@@ -45,7 +46,7 @@ typedef struct {
  * @param h     Height of the matrix
  * @return The matrix, or NULL if out of memory
  */
-dl_matrix2dq8_t *dl_matrixq8_alloc(int w, int h);
+dl_matrix2dq8_t* dl_matrixq8_alloc(int w, int h);
 
 /**
  * @brief Free a quantized matrix
@@ -53,7 +54,7 @@ dl_matrix2dq8_t *dl_matrixq8_alloc(int w, int h);
  *
  * @param m     Matrix to free
  */
-void dl_matrixq8_free(dl_matrix2dq8_t *m);
+void dl_matrixq8_free(dl_matrix2dq8_t* m);
 
 /**
  * @brief Copy a quantized matrix
@@ -61,7 +62,7 @@ void dl_matrixq8_free(dl_matrix2dq8_t *m);
  *
  * @param m     Matrix to copy
  */
-dl_matrix2dq8_t *dl_matrixq8_copy_to_psram(const dl_matrix2dq8_t *m);
+dl_matrix2dq8_t* dl_matrixq8_copy_to_psram(const dl_matrix2dq8_t* m);
 
 /**
  * @brief Convert a floating-point matrix to a quantized matrix
@@ -70,11 +71,10 @@ dl_matrix2dq8_t *dl_matrixq8_copy_to_psram(const dl_matrix2dq8_t *m);
  * @param out   Quantized matrix to re-use. If NULL, allocate a new one.
  * @Return The quantized version of the floating-point matrix
  */
-dl_matrix2dq8_t *dl_matrixq8_from_matrix2d(const dl_matrix2d_t *m, dl_matrix2dq8_t *out);
+dl_matrix2dq8_t* dl_matrixq8_from_matrix2d(const dl_matrix2d_t* m, dl_matrix2dq8_t* out);
 
 #ifdef __cplusplus
 }
 #endif
 
 #endif
-

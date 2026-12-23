@@ -41,17 +41,15 @@ bool Client::configure(const char* url, const char* token, const char* deviceId)
   const VoiceRelay::ParsedUrl parsed = VoiceRelay::parseRelayUrl(url);
   const size_t tokenLen = std::strlen(token);
   const size_t deviceLen = std::strlen(deviceId);
-  if (!parsed.valid || tokenLen == 0 || tokenLen > kMaxTokenLen || deviceLen == 0 ||
-      deviceLen >= sizeof(deviceId_)) {
-    LOG_ERR("TWC", "bad config: url=%d tokenLen=%u deviceLen=%u", parsed.valid ? 1 : 0,
-            static_cast<unsigned>(tokenLen), static_cast<unsigned>(deviceLen));
+  if (!parsed.valid || tokenLen == 0 || tokenLen > kMaxTokenLen || deviceLen == 0 || deviceLen >= sizeof(deviceId_)) {
+    LOG_ERR("TWC", "bad config: url=%d tokenLen=%u deviceLen=%u", parsed.valid ? 1 : 0, static_cast<unsigned>(tokenLen),
+            static_cast<unsigned>(deviceLen));
     clearConfig();
     return false;
   }
 
-  const bool same = configured_ && tls_ == parsed.tls && port_ == parsed.port &&
-                    std::strcmp(host_, parsed.host) == 0 && std::strcmp(token_, token) == 0 &&
-                    std::strcmp(deviceId_, deviceId) == 0;
+  const bool same = configured_ && tls_ == parsed.tls && port_ == parsed.port && std::strcmp(host_, parsed.host) == 0 &&
+                    std::strcmp(token_, token) == 0 && std::strcmp(deviceId_, deviceId) == 0;
   if (same) return true;
 
   releaseSocket();
@@ -102,9 +100,8 @@ void Client::loop() {
     std::snprintf(headers, sizeof(headers), "X-Device-Id: %s\r\nX-Control-Protocol: %d", deviceId_,
                   kControlProtocolVersion);
 
-    ws_->onEvent([this](WStype_t type, uint8_t* payload, size_t length) {
-      onWsEvent(static_cast<int>(type), payload, length);
-    });
+    ws_->onEvent(
+        [this](WStype_t type, uint8_t* payload, size_t length) { onWsEvent(static_cast<int>(type), payload, length); });
     ws_->setReconnectInterval(REDIAL_INTERVAL_MS);
     ws_->enableHeartbeat(PING_INTERVAL_MS, PONG_TIMEOUT_MS, PONG_TIMEOUT_COUNT);
     if (!tls_) {

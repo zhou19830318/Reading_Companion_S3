@@ -109,8 +109,8 @@ struct SettingDetailInfo {
   int32_t min = 0;
   int32_t max = 0;
   int32_t step = 0;
-  uint8_t optionCount = 0;     // total options reported
-  uint8_t optionsReturned = 0; // options copied into options[]
+  uint8_t optionCount = 0;      // total options reported
+  uint8_t optionsReturned = 0;  // options copied into options[]
   bool optionsTruncated = false;
   SettingOptionInfo options[Limit::kSettingMaxOptions] = {};
 };
