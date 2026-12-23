@@ -52,6 +52,8 @@ class TwinExecutor {
     uint32_t count = 1;
     uint32_t page = 0;
     int32_t mediaIndex = 0;
+    bool hasQuery = false;
+    char query[Limit::kQuery + 1] = {};
     // Generic ui.* / settings.* parameters.
     int32_t index = -1;
     bool hasItem = false;

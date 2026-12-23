@@ -70,7 +70,11 @@ _ACTION_DESCRIPTIONS: dict[str, str] = {
     "app.open_multimedia": "打开多媒体",
     "app.open_transfer": "打开文件传输",
     "app.open_pigeon": "打开飞鸽传书",
-    "media.play": "打开多媒体并播放 /music 中的歌曲（params: index=从0开始的序号，可省略）",
+    "app.open_book": "按书名或文件名关键词打开书架/最近书籍里的本地书籍（params: query=书名或文件名片段）",
+    "media.play": (
+        "打开多媒体并播放 /music 中的歌曲（params: query=歌名/歌手/文件名片段，或 index=从0开始的序号；"
+        "二选一，按序号播放用 index，指定歌名或歌手用 query）"
+    ),
     "reader.next_page": "阅读时翻到下一页（params: count=1..20，可省略）",
     "reader.previous_page": "阅读时翻到上一页（params: count=1..20，可省略）",
     "reader.goto_page": "阅读时跳到指定页（params: page=从1开始的页码）",
@@ -241,7 +245,20 @@ _COMMAND_HINTS = (
     "放首",
     "听歌",
     "听音乐",
+    "想听",
+    "我要听",
+    "我想听",
+    "听一下",
+    "来一首",
+    "放一首",
     "朗读",
+    "我想看",
+    "我要看",
+    "我想读",
+    "我要读",
+    "想看",
+    "想读",
+    "打开书",
     "读给我",
     "读一下",
     "念一下",
@@ -270,7 +287,13 @@ _COMMAND_HINTS = (
     "最大",
     "最小",
     "生字",
+    "生子词",
+    "生词",
     "日历",
+    "微信阅读",
+    "阅读管理器",
+    "文件传送",
+    "爱助手",
     "万年历",
     "文件",
     "最近",
@@ -490,7 +513,8 @@ def _build_system_prompt(device: dict[str, Any] | None) -> str:
         '2) 需要澄清：{"intent":"clarify","reply":"一句简短中文问题"}\n'
         '3) 普通聊天/问答/书籍内容讨论：{"intent":"chat"}\n\n'
         "规则：\n"
-        "- 转写可能含同音字或错字，请按发音和语境推断，例如“飞歌”≈“飞鸽”、“脚柱”≈“脚注”。\n"
+        "- 转写可能含同音字或错字，请按发音和语境推断，例如“飞歌”≈“飞鸽”、“脚柱”≈“脚注”、"
+        "“生子词/生词”≈“生字词”、“微信阅读”≈“微信读书”。\n"
         "- 只有用户明确要求操作设备时才返回 control；问知识、聊天、让总结/解释书里内容返回 chat。\n"
         "- 询问设备界面或功能入口“在哪/在哪里/怎么打开/怎么用”（如“菜单在哪”“书签在哪”“显示设置在哪”"
         "“微信读书在哪里”“文件传输怎么用”“我最近看什么书了”）是 control，打开对应界面或菜单，不是 chat。\n"
@@ -516,8 +540,14 @@ def _build_system_prompt(device: dict[str, Any] | None) -> str:
         "系统设置界面的“阅读偏好/阅读设置页”用 ui.open target=settings.reader；"
         "系统设置界面的“显示/阅读/按键/系统 设置分页/标签页”用 ui.open target=settings.display/reader/controls/system；"
         "“查看X设置列表/列出X设置”用 settings.list category=X。\n"
-        "- “想听歌/想听音乐了/来首歌/放首歌/想听点音乐/听本地音乐”用 media.play；"
-        "“打开多媒体/进入多媒体/看看多媒体”用 app.open_multimedia。\n"
+        "- “想听歌/想听音乐了/来首歌/放首歌/想听点音乐/听本地音乐”用 media.play（不传参数）；"
+        "“播放第N首/来第N首”用 media.play(index=N-1)；"
+        "点名歌名或歌手（如“播放《晴天》/听周杰伦的歌/来一首晴天”）用 media.play(params={query:歌名或歌手})，"
+        "不要只打开多媒体或猜序号。“打开多媒体/进入多媒体/看看多媒体/打开本地音乐”用 app.open_multimedia。\n"
+        "- “打开《书名》/我想看《书名》/我要读某某这本书/打开某某这本书/找一下某某这本书”用 "
+        "app.open_book(params={query:书名或文件名片段})；只说“找书/找一本”缺少书名时 clarify；"
+        "“打开书库/最近书籍/浏览文件/阅读管理”仍用对应打开界面动作。"
+        "问“这本书讲了什么/作者想表达什么”或讨论书里内容返回 chat。\n"
         "- “打开章节摘要/总结这一章/概括这一章/整理这一章的重点”用 reader.open_chapter_summary；"
         "“打开全书导读/介绍整本书/看下全书简介/这本书讲了什么给我导读/帮我介绍这本书”用 reader.open_book_intro；"
         "对书籍内容泛问“这本书讲了什么/作者想表达什么”返回 chat。\n"
@@ -624,6 +654,14 @@ def _normalize_params(action: str, params: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(delta, int) or isinstance(delta, bool) or delta == 0 or abs(delta) > 100:
             raise ToolError(tool_registry.INVALID_PARAMS, "delta must be a non-zero integer")
         params["delta"] = delta
+    elif action == "app.open_book":
+        query = params.get("query")
+        if isinstance(query, str):
+            params["query"] = query.strip()
+    elif action == "media.play":
+        query = params.get("query")
+        if isinstance(query, str):
+            params["query"] = query.strip()
     elif action == "ui.open":
         target = params.get("target")
         if isinstance(target, str):

@@ -151,6 +151,12 @@ _OPEN_COMMANDS = {
     "最近书籍": "app.open_recents",
     "打开最近阅读": "app.open_recents",
     "打开最近的书": "app.open_recents",
+    "最近书": "app.open_recents",
+    "打开最近书": "app.open_recents",
+    "最近看的书": "app.open_recents",
+    "最近读的书": "app.open_recents",
+    "打开最近看的书": "app.open_recents",
+    "打开最近读的书": "app.open_recents",
     "recents": "app.open_recents",
     "recentbooks": "app.open_recents",
     "生字词": "app.open_review",
@@ -159,12 +165,35 @@ _OPEN_COMMANDS = {
     "复习": "app.open_review",
     "打开今日复习": "app.open_review",
     "打开复习": "app.open_review",
+    # ASR variants observed on-device ("生字词" -> "生子词"/"生词").
+    "生子词": "app.open_review",
+    "打开生子词": "app.open_review",
+    "生词": "app.open_review",
+    "打开生词": "app.open_review",
+    "复习生词": "app.open_review",
+    "打开复习生词": "app.open_review",
+    "今日生词": "app.open_review",
+    "打开今日生词": "app.open_review",
+    "生字": "app.open_review",
+    "打开生字": "app.open_review",
+    "今日生字词": "app.open_review",
+    "打开今日生字词": "app.open_review",
+    "复习生字词": "app.open_review",
+    "打开复习生字词": "app.open_review",
+    "生词本": "app.open_review",
+    "打开生词本": "app.open_review",
+    "单词复习": "app.open_review",
+    "打开单词复习": "app.open_review",
     "review": "app.open_review",
     "阅读管理": "app.open_management",
     "打开阅读管理": "app.open_management",
+    "阅读管理器": "app.open_management",
+    "打开阅读管理器": "app.open_management",
     "readingmanagement": "app.open_management",
     "微信读书": "app.open_weread",
     "打开微信读书": "app.open_weread",
+    "微信阅读": "app.open_weread",
+    "打开微信阅读": "app.open_weread",
     "weread": "app.open_weread",
     "市场": "app.open_markets",
     "应用市场": "app.open_markets",
@@ -182,7 +211,10 @@ _OPEN_COMMANDS = {
     "打开ai助手": "app.open_ai",
     "进入ai助手": "app.open_ai",
     "打开ai": "app.open_ai",
+    "ai hub": "app.open_ai",
     "aihub": "app.open_ai",
+    "爱助手": "app.open_ai",
+    "ai 助手": "app.open_ai",
     "voice": "app.open_voice",
     "多媒体": "app.open_multimedia",
     "本地音乐": "app.open_multimedia",
@@ -227,6 +259,10 @@ _OPEN_COMMANDS = {
     "无线传书": "app.open_transfer",
     "打开无线传书": "app.open_transfer",
     "传输文件": "app.open_transfer",
+    "传书": "app.open_transfer",
+    "打开传书": "app.open_transfer",
+    "文件传送": "app.open_transfer",
+    "打开文件传送": "app.open_transfer",
     "filetransfer": "app.open_transfer",
     "飞鸽": "app.open_pigeon",
     "飞鸽传书": "app.open_pigeon",
@@ -893,6 +929,397 @@ def _voice_candidates(compact: str) -> list[str]:
     return out
 
 
+# ── Goal-level target resolution (named song/artist, book title) ──────────
+# Exact menu phrases above win first. These helpers only run when no menu or
+# numeric-index command matched, and extract the target from the original
+# transcript so punctuation inside a title (e.g. 《三体：黑暗森林》) survives.
+
+_GENERIC_UI_QUERIES = frozenset(
+    {
+        "设置",
+        "系统设置",
+        "文件",
+        "文件浏览",
+        "文件管理",
+        "浏览文件",
+        "最近阅读",
+        "最近书籍",
+        "最近书",
+        "最近的书",
+        "生字词",
+        "生子词",
+        "生词",
+        "今日复习",
+        "复习",
+        "阅读管理",
+        "阅读管理器",
+        "微信读书",
+        "微信阅读",
+        "市场",
+        "市场行情",
+        "语音",
+        "语音助手",
+        "ai",
+        "ai助手",
+        "爱助手",
+        "多媒体",
+        "音乐",
+        "本地音乐",
+        "音乐播放器",
+        "文件传输",
+        "传书",
+        "飞鸽传书",
+        "飞鸽",
+        "首页",
+        "主页",
+        "菜单",
+        "阅读菜单",
+        "目录",
+        "章节",
+        "书签",
+        "词典",
+        "字典",
+        "进度",
+        "二维码",
+        "阅读设置",
+        "字体设置",
+        "同步",
+        "番茄钟",
+        "截图",
+        "阅读方向",
+        "自动翻页",
+        "删除缓存",
+        "结束专注",
+        "日历",
+        "万年历",
+        "书",
+        "书籍",
+        "这本书",
+        "那本书",
+        "本书",
+        "一书",
+        "书架",
+        "书库",
+        "阅读器",
+        "电子书",
+        "天气",
+        "新闻",
+        "时间",
+        "日期",
+        "星期",
+        "暂停",
+        "继续",
+        "停止",
+        "下一首",
+        "上一首",
+    }
+)
+
+_GENERIC_MEDIA_QUERIES = _GENERIC_UI_QUERIES | frozenset(
+    {
+        "歌曲",
+        "歌",
+        "首歌",
+        "点音乐",
+        "点歌",
+        "本地歌曲",
+        "推荐歌曲",
+        "推荐音乐",
+        "播放",
+        "听歌",
+        "听音乐",
+        "放歌",
+        "音乐库",
+        "纯音乐",
+    }
+)
+
+_GENERIC_BOOK_QUERIES = _GENERIC_UI_QUERIES | frozenset(
+    {
+        "所有书",
+        "全部书",
+        "我的书",
+        "本地书",
+        "已读书",
+        "未读书",
+        "一本书",
+        "一本",
+        "这本",
+        "那本",
+    }
+)
+
+_QUESTION_QUERY_RE = re.compile(
+    r"(?:什么|怎么|为什么|为何|哪[里个些儿]?|多少|几号|几点|几月|星期几|周几|"
+    r"天气|温度|日期|时间|现在几点|吗|呢|[?？])"
+)
+_ORDINAL_MEDIA_RE = re.compile(
+    r"^第?\s*[0-9零〇一二两三四五六七八九十百千]+\s*(?:首|首歌|歌曲|页|个|项)"
+)
+_GENERIC_BOOK_TARGET_RE = re.compile(
+    r"^(?:那个|这个|哪个|那些|这些)?\s*(?:设置|系统设置|界面|页面|菜单|选项|应用|功能|模式|"
+    r"助手|管理器|传输|同步|书库|书架|文件|目录|列表|中心)$"
+)
+_QUERY_HAS_CONTENT_RE = re.compile(r"[0-9A-Za-z\u3400-\u9fff]")
+
+_QUOTE_PAIRS = (
+    ("《", "》"),
+    ("〈", "〉"),
+    ("「", "」"),
+    ("『", "』"),
+    ("“", "”"),
+    ("‘", "’"),
+    ('"', '"'),
+    ("'", "'"),
+)
+
+_MEDIA_QUOTE_PREFIX_RE = re.compile(
+    r"^(?:(?:我想|我要|想|要)\s*)?(?:播放|放|听|来)\s*"
+    r"(?:(?:一下|一首歌|一首|首歌曲|首|这首歌|那首歌|这首|那首|歌曲|歌|音乐|曲子|点|一些)\s*)?"
+    r"(?:的\s*)?$"
+)
+_MEDIA_QUOTE_ARTIST_PREFIX_RE = re.compile(
+    r"^(?:(?:我想|我要|想|要)\s*)?(?:播放|放|听|来)\s*"
+    r"(?:(?:一下|一首歌|一首|首歌曲|首|这首歌|那首歌|这首|那首|歌曲|歌|音乐|曲子|点|一些)\s*)?"
+    r"(?P<artist>[^\s《》〈〉「」『』“”‘’\"']{1,60}?)\s*的\s*$"
+)
+_MEDIA_QUERY_RE = re.compile(
+    r"^(?:(?P<intent>我想|我要|想|要)\s*)?"
+    r"(?P<verb>播放|放|听|来)\s*"
+    r"(?:(?P<measure>一首歌|一首|首歌曲|首|首歌|这首歌曲|这首|那首|歌曲|歌|音乐|曲子|一下|一点|点|一些)\s*)?"
+    r"(?P<rest>.+)$"
+)
+_BOOK_QUOTE_PREFIX_RE = re.compile(
+    r"^(?:(?:我想|我要|想|要)\s*)?"
+    r"(?P<verb>打开|找一下|找找|找|翻阅|阅读|看|读)?\s*"
+    r"(?:(?:一下|这本|那本|本)\s*)?"
+    r"(?:(?:书|书籍)\s*)?"
+    r"(?:的\s*)?$"
+)
+_BOOK_QUERY_RE = re.compile(
+    r"^(?:(?P<intent>我想|我要|想|要)\s*)?"
+    r"(?P<verb>打开|找一下|找找|找|翻阅|阅读|看|读)\s*"
+    r"(?:(?P<lead>一下|这本|那本|本|一本)\s*)?"
+    r"(?P<rest>.+)$"
+)
+
+
+def _raw_voice_candidates(raw: str) -> list[str]:
+    """Normalize polite prefixes / particles without stripping inner title punctuation."""
+    out: list[str] = []
+    seen: set[str] = set()
+    queue = [raw.strip()]
+    while queue and len(seen) < 24:
+        cur = queue.pop(0).strip()
+        if not cur or cur in seen:
+            continue
+        seen.add(cur)
+        out.append(cur)
+        squashed = re.sub(r"\s+", " ", cur)
+        if squashed != cur:
+            queue.append(squashed)
+        if cur.startswith("先") and len(cur) > 1:
+            queue.append(cur[1:].strip())
+        for prefix in _POLITE_PREFIXES:
+            if cur.startswith(prefix) and len(cur) > len(prefix):
+                queue.append(cur[len(prefix) :].strip())
+                break
+        for particle in _TRAILING_PARTICLES + ("了",):
+            if cur.endswith(particle) and len(cur) > 1:
+                queue.append(cur[: -len(particle)].strip())
+                break
+    return out
+
+
+def _extract_quoted(text: str) -> tuple[str, str, str] | None:
+    """Return (prefix, inner, suffix) around the last quoted span, if any."""
+    for open_q, close_q in _QUOTE_PAIRS:
+        start = text.find(open_q)
+        if start < 0:
+            continue
+        end = text.rfind(close_q)
+        if end <= start:
+            continue
+        inner = text[start + len(open_q) : end].strip()
+        if not inner:
+            continue
+        return text[:start].strip(), inner, text[end + len(close_q) :].strip()
+    return None
+
+
+def _valid_query_text(text: str, *, quoted: bool = False) -> str | None:
+    if not isinstance(text, str):
+        return None
+    query = text.strip()
+    if not query or len(query) > 80:
+        return None
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in query):
+        return None
+    try:
+        encoded = query.encode("utf-8")
+    except UnicodeEncodeError:
+        return None
+    if len(encoded) > 255:
+        return None
+    if not _QUERY_HAS_CONTENT_RE.search(query):
+        return None
+    if not quoted and _QUESTION_QUERY_RE.search(query):
+        return None
+    return query
+
+
+def _clean_media_query(text: str) -> str | None:
+    query = text.strip().strip(" \t\"'“”‘’《》〈〉「」『』")
+    for particle in _TRAILING_PARTICLES:
+        if query.endswith(particle) and len(query) > 1:
+            query = query[: -len(particle)].strip()
+            break
+    if query.startswith("的"):
+        query = query[1:].strip()
+    for suffix in ("这首歌", "那首歌", "这首歌曲", "那首歌曲", "的歌曲", "的音乐", "的曲子", "的歌"):
+        if query.endswith(suffix) and len(query) > len(suffix):
+            query = query[: -len(suffix)].strip()
+            break
+    lowered = _PUNCT_RE.sub("", query).lower()
+    if lowered in _GENERIC_MEDIA_QUERIES:
+        return None
+    if _ORDINAL_MEDIA_RE.match(query):
+        return None
+    return _valid_query_text(query)
+
+
+def _clean_book_query(text: str) -> str | None:
+    query = text.strip().strip(" \t\"'“”‘’《》〈〉「」『』")
+    for particle in _TRAILING_PARTICLES:
+        if query.endswith(particle) and len(query) > 1:
+            query = query[: -len(particle)].strip()
+            break
+    if query.startswith("的"):
+        query = query[1:].strip()
+    raw_lowered = _PUNCT_RE.sub("", query).lower()
+    if raw_lowered in _GENERIC_BOOK_QUERIES or _GENERIC_BOOK_TARGET_RE.match(raw_lowered):
+        return None
+    for suffix in ("这本书籍", "那本书籍", "这本书", "那本书", "本书", "一书"):
+        if query.endswith(suffix) and len(query) > len(suffix):
+            query = query[: -len(suffix)].strip()
+            break
+    lowered = _PUNCT_RE.sub("", query).lower()
+    if lowered in _GENERIC_BOOK_QUERIES or _GENERIC_BOOK_TARGET_RE.match(lowered):
+        return None
+    return _valid_query_text(query)
+
+
+def _match_media_goal(text: str) -> VoiceCommand | None:
+    quoted = _extract_quoted(text)
+    if quoted is not None:
+        prefix, inner, suffix = quoted
+        artist_prefix = _MEDIA_QUOTE_ARTIST_PREFIX_RE.fullmatch(prefix)
+        if _MEDIA_QUOTE_PREFIX_RE.fullmatch(prefix) or artist_prefix is not None:
+            cleaned_suffix = suffix
+            for extra in ("这首歌", "那首歌", "这首歌曲", "那首歌曲", "这首", "那首", "歌曲", "歌"):
+                if cleaned_suffix == extra:
+                    cleaned_suffix = ""
+                    break
+            if cleaned_suffix == "":
+                query_text = inner
+                if artist_prefix is not None:
+                    # "播放周杰伦的《晴天》" keeps both artist and title so the
+                    # device can disambiguate same-titled tracks.
+                    query_text = f"{artist_prefix.group('artist')} {inner}"
+                query = _valid_query_text(query_text, quoted=True)
+                if query:
+                    return VoiceCommand("media.play", {"query": query}, "media.play")
+        return None
+
+    match = _MEDIA_QUERY_RE.fullmatch(text)
+    if not match:
+        return None
+    intent = match.group("intent")
+    verb = match.group("verb")
+    measure = match.group("measure")
+    rest = match.group("rest")
+    if not rest.strip():
+        return None
+    strong_signal = bool(intent) or verb == "播放" or bool(measure)
+    if not strong_signal:
+        # Weak bare verbs (听/放/来) need a clear song marker, otherwise common
+        # chit-chat such as "听说明天会下雨" would be mistaken for a query.
+        if not rest.strip().endswith(("的歌", "的歌曲", "的音乐", "的曲子", "这首歌", "那首歌", "这首", "那首")):
+            return None
+    query = _clean_media_query(rest)
+    if query is None:
+        return None
+    return VoiceCommand("media.play", {"query": query}, "media.play")
+
+
+def _match_book_goal(text: str) -> VoiceCommand | None:
+    quoted = _extract_quoted(text)
+    if quoted is not None:
+        prefix, inner, suffix = quoted
+        match = _BOOK_QUOTE_PREFIX_RE.fullmatch(prefix)
+        if match and match.group("verb"):
+            cleaned_suffix = suffix
+            for extra in ("这本书籍", "那本书籍", "这本书", "那本书", "本书", "一书"):
+                if cleaned_suffix == extra:
+                    cleaned_suffix = ""
+                    break
+            if cleaned_suffix == "":
+                query = _valid_query_text(inner, quoted=True)
+                if query:
+                    return VoiceCommand("app.open_book", {"query": query}, "app.open_book")
+        return None
+
+    match = _BOOK_QUERY_RE.fullmatch(text)
+    if not match:
+        return None
+    intent = match.group("intent")
+    verb = match.group("verb")
+    lead = match.group("lead")
+    rest = match.group("rest")
+    if not rest.strip():
+        return None
+    if not intent and verb in ("看", "读", "阅读", "翻阅") and not lead:
+        # Bare "看/读" without "我想/我要" or an explicit 这本书 should not
+        # hijack chat such as "看书有什么用"; require a book cue.
+        if not rest.strip().endswith(("这本书", "那本书", "本书", "一书")):
+            return None
+    if not intent and verb in ("找", "找一下", "找找") and not lead and "书" not in rest:
+        return None
+    query = _clean_book_query(rest)
+    if query is None:
+        return None
+    return VoiceCommand("app.open_book", {"query": query}, "app.open_book")
+
+
+_GOAL_BREAK_RE = re.compile(r"(?:然后|接着|并且|随后|[，,；;。]|then|andthen)", re.IGNORECASE)
+
+
+def _strip_quoted_spans(text: str) -> str:
+    out = text
+    for open_q, close_q in _QUOTE_PAIRS:
+        start = out.find(open_q)
+        while start >= 0:
+            end = out.find(close_q, start + len(open_q))
+            if end < 0:
+                break
+            out = out[:start] + out[end + len(close_q) :]
+            start = out.find(open_q)
+    return out
+
+
+def _match_goal_query(raw: str) -> VoiceCommand | None:
+    # A multi-step utterance whose other step is not a fast-path command must
+    # not be swallowed as a single goal query (e.g. "打开显示设置然后讲个故事").
+    if _GOAL_BREAK_RE.search(_strip_quoted_spans(raw)):
+        return None
+    for candidate in _raw_voice_candidates(raw):
+        for matcher in (_match_media_goal, _match_book_goal):
+            cmd = matcher(candidate)
+            if cmd is not None:
+                return cmd
+    return None
+
+
 def parse_voice_command(text: str) -> VoiceCommand | None:
     if not isinstance(text, str):
         return None
@@ -915,7 +1342,7 @@ def parse_voice_command(text: str) -> VoiceCommand | None:
         cmd = _match_voice_command(candidate)
         if cmd is not None:
             return cmd
-    return None
+    return _match_goal_query(raw)
 
 
 # Connectors between two goal steps: "停止朗读，然后翻到第 5 页". A plan is
@@ -940,15 +1367,17 @@ def parse_voice_plan(text: str) -> list[VoiceCommand] | None:
     if not raw or len(raw) > MAX_COMMAND_CHARS * MAX_PLAN_STEPS:
         return None
     single = parse_voice_command(raw)
+    parts = [part.strip() for part in _PLAN_SPLIT_RE.split(raw) if part.strip()]
+    if len(parts) >= 2 and len(parts) <= MAX_PLAN_STEPS:
+        steps: list[VoiceCommand] = []
+        for part in parts:
+            cmd = parse_voice_command(part)
+            if cmd is None:
+                steps = []
+                break
+            steps.append(cmd)
+        if steps:
+            return steps
     if single is not None:
         return [single]
-    parts = [part.strip() for part in _PLAN_SPLIT_RE.split(raw) if part.strip()]
-    if len(parts) < 2 or len(parts) > MAX_PLAN_STEPS:
-        return None
-    steps: list[VoiceCommand] = []
-    for part in parts:
-        cmd = parse_voice_command(part)
-        if cmd is None:
-            return None
-        steps.append(cmd)
-    return steps
+    return None

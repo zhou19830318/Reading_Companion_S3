@@ -48,6 +48,7 @@ _ERROR_STATUS = {
     tool_registry.UNSUPPORTED_ACTION: 400,
     tool_registry.INVALID_PARAMS: 400,
     tool_registry.OUT_OF_RANGE: 400,
+    tool_registry.NOT_FOUND: 404,
     tool_registry.STALE_STATE: 409,
     tool_registry.NOT_AVAILABLE: 409,
     tool_registry.CONFIRMATION_REQUIRED: 409,
@@ -796,11 +797,12 @@ class TwinService:
         if previous.action == "tts.stop":
             if before_tts != "speaking":
                 return
-        elif previous.action == "media.play":
-            # media.play returns its precheck result immediately (track title,
-            # index/count). Opening Multimedia is deferred until the Voice
-            # overlay closes after the spoken reply, so waiting here for a new
-            # state version would always stall until timeout.
+        elif previous.action in ("media.play", "app.open_book"):
+            # media.play / app.open_book return their resolution result
+            # immediately (track title or book title, index/count). The actual
+            # screen transition is deferred until the Voice overlay closes
+            # after the spoken reply, so waiting for a new state version here
+            # would always stall until timeout.
             return
         elif previous.action in ("ui.list", "settings.list", "settings.get"):
             # Read-only probes never change the projection/state version.
@@ -983,6 +985,7 @@ _VOICE_ACTION_TEXT: dict[str, str] = {
     "app.open_multimedia": "打开多媒体",
     "app.open_transfer": "打开文件传输",
     "app.open_pigeon": "打开飞鸽传书",
+    "app.open_book": "打开书籍",
     "media.play": "播放推荐歌曲",
     "reader.open_menu": "打开阅读菜单",
     "reader.open_chapters": "打开选择章节",
@@ -1113,6 +1116,12 @@ def _voice_action_text(cmd: VoiceCommand) -> str:
         return "修改设置"
     if cmd.action == "settings.adjust":
         return "调整设置"
+    if cmd.action == "app.open_book":
+        query = cmd.params.get("query")
+        return f"打开《{query}》" if isinstance(query, str) and query.strip() else "打开书籍"
+    if cmd.action == "media.play":
+        query = cmd.params.get("query")
+        return f"播放《{query}》" if isinstance(query, str) and query.strip() else "播放推荐歌曲"
     if cmd.action == "ui.open":
         return "打开界面"
     if cmd.action == "ui.select":
@@ -1173,6 +1182,13 @@ def _voice_error_reply(code: str, cmd: VoiceCommand, record: dict[str, Any] | No
         track_count = result.get("track_count") if _strict_int(result.get("track_count")) else None
         raw_index = result.get("track_index")
         requested_index = raw_index if _strict_int(raw_index) and raw_index >= 0 else cmd.params.get("index", 0)
+        query = result.get("query") if isinstance(result.get("query"), str) and result.get("query").strip() else None
+        if not query:
+            param_query = cmd.params.get("query")
+            if isinstance(param_query, str) and param_query.strip():
+                query = param_query.strip()
+        if code == tool_registry.NOT_FOUND and query:
+            return f"音乐库里找不到《{query}》。"
         if code == tool_registry.OUT_OF_RANGE:
             if isinstance(track_count, int) and track_count > 0:
                 return f"音乐库里只有 {track_count} 首歌，找不到第 {int(requested_index) + 1} 首。"
@@ -1181,6 +1197,14 @@ def _voice_error_reply(code: str, cmd: VoiceCommand, record: dict[str, Any] | No
             if track_count == 0:
                 return "音乐库为空，请先放入 MP3 音乐文件。"
             return "设备当前无法播放音乐。"
+    if cmd.action == "app.open_book":
+        query = result.get("query") if isinstance(result.get("query"), str) and result.get("query").strip() else None
+        if not query:
+            param_query = cmd.params.get("query")
+            if isinstance(param_query, str) and param_query.strip():
+                query = param_query.strip()
+        if code == tool_registry.NOT_FOUND:
+            return f"书架里找不到《{query}》。" if query else "书架里找不到这本书。"
     if cmd.action == "ui.open":
         not_available = "设备当前无法打开该界面。"
     elif cmd.action == "ui.select":
@@ -1193,6 +1217,8 @@ def _voice_error_reply(code: str, cmd: VoiceCommand, record: dict[str, Any] | No
         not_available = "设备当前无法打开万年历。"
     elif cmd.action == "app.go_home":
         not_available = "设备当前无法返回首页。"
+    elif cmd.action == "app.open_book":
+        not_available = "设备当前无法打开该书籍。"
     elif cmd.action == "reader.open_sync":
         not_available = "当前无法打开同步进度，请确认正在阅读并已配置同步账号。"
     elif cmd.action.startswith("reader."):
@@ -1238,6 +1264,14 @@ def _voice_success_reply(
         if isinstance(title, str) and title.strip():
             return f"已打开多媒体，正在播放《{title.strip()}》。"
         return "已打开多媒体，正在播放音乐。"
+    if cmd.action == "app.open_book":
+        title = result.get("book_title")
+        if not (isinstance(title, str) and title.strip()):
+            query = cmd.params.get("query")
+            title = query if isinstance(query, str) and query.strip() else None
+        if title is not None:
+            return f"已打开《{title.strip()}》。"
+        return "已打开书籍。"
     if cmd.action == "ui.open":
         target = str(cmd.params.get("target") or "")
         label = _UI_OPEN_LABELS.get(target)

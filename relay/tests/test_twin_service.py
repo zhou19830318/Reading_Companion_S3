@@ -696,6 +696,184 @@ async def test_voice_compound_media_play_skips_state_settle_and_runs_next_step(t
 
 
 @pytest.mark.asyncio
+async def test_voice_media_play_query_and_not_found_replies(tmp_path):
+    svc, store, ws, conn = await setup(tmp_path)
+    try:
+        task = asyncio.create_task(svc.handle_voice_transcript("dev1", "播放周杰伦的《晴天》"))
+        req = await wait_frame(ws, "command.request")
+        assert req["action"] == "media.play"
+        assert req["params"] == {"query": "周杰伦 晴天"}
+        await svc.handle_event(
+            "dev1",
+            frame(
+                "command.result",
+                command_id=req["command_id"],
+                status="succeeded",
+                completed_state_version=2,
+                result={
+                    "track_title": "晴天",
+                    "track_index": 2,
+                    "track_count": 10,
+                    "query": "周杰伦 晴天",
+                },
+            ),
+        )
+        reply = await asyncio.wait_for(task, timeout=1)
+        assert reply == "已打开多媒体，正在播放《晴天》。"
+
+        task = asyncio.create_task(svc.handle_voice_transcript("dev1", "播放《不存在的歌》"))
+        req = await wait_frame(ws, "command.request")
+        assert req["action"] == "media.play"
+        assert req["params"] == {"query": "不存在的歌"}
+        await svc.handle_event(
+            "dev1",
+            frame(
+                "command.result",
+                command_id=req["command_id"],
+                status="failed",
+                error={"code": "NOT_FOUND", "message": "track not found"},
+                result={"query": "不存在的歌", "track_count": 4},
+            ),
+        )
+        reply = await asyncio.wait_for(task, timeout=1)
+        assert reply == "音乐库里找不到《不存在的歌》。"
+
+        # Older firmware results may omit the echoed query; fall back to the
+        # command params so the reply still names what was requested.
+        task = asyncio.create_task(svc.handle_voice_transcript("dev1", "播放晴天"))
+        req = await wait_frame(ws, "command.request")
+        assert req["params"] == {"query": "晴天"}
+        await svc.handle_event(
+            "dev1",
+            frame(
+                "command.result",
+                command_id=req["command_id"],
+                status="failed",
+                error={"code": "NOT_FOUND", "message": "track not found"},
+                result={"track_count": 2},
+            ),
+        )
+        reply = await asyncio.wait_for(task, timeout=1)
+        assert reply == "音乐库里找不到《晴天》。"
+    finally:
+        await cleanup(svc, store, conn)
+
+
+@pytest.mark.asyncio
+async def test_voice_open_book_success_not_found_and_unavailable(tmp_path):
+    svc, store, ws, conn = await setup(tmp_path)
+    try:
+        task = asyncio.create_task(svc.handle_voice_transcript("dev1", "打开《三体》"))
+        req = await wait_frame(ws, "command.request")
+        assert req["action"] == "app.open_book"
+        assert req["params"] == {"query": "三体"}
+        await svc.handle_event(
+            "dev1",
+            frame(
+                "command.result",
+                command_id=req["command_id"],
+                status="succeeded",
+                completed_state_version=2,
+                result={"book_title": "三体", "query": "三体"},
+            ),
+        )
+        reply = await asyncio.wait_for(task, timeout=1)
+        assert reply == "已打开《三体》。"
+
+        task = asyncio.create_task(svc.handle_voice_transcript("dev1", "打开不存在的书"))
+        req = await wait_frame(ws, "command.request")
+        assert req["action"] == "app.open_book"
+        assert req["params"] == {"query": "不存在的书"}
+        await svc.handle_event(
+            "dev1",
+            frame(
+                "command.result",
+                command_id=req["command_id"],
+                status="failed",
+                error={"code": "NOT_FOUND", "message": "book not found"},
+                result={"query": "不存在的书"},
+            ),
+        )
+        reply = await asyncio.wait_for(task, timeout=1)
+        assert reply == "书架里找不到《不存在的书》。"
+
+        task = asyncio.create_task(svc.handle_voice_transcript("dev1", "打开三体"))
+        req = await wait_frame(ws, "command.request")
+        assert req["params"] == {"query": "三体"}
+        await svc.handle_event(
+            "dev1",
+            frame(
+                "command.result",
+                command_id=req["command_id"],
+                status="failed",
+                error={"code": "NOT_FOUND", "message": "book not found"},
+                result={},
+            ),
+        )
+        reply = await asyncio.wait_for(task, timeout=1)
+        assert reply == "书架里找不到《三体》。"
+
+        task = asyncio.create_task(svc.handle_voice_transcript("dev1", "打开《三体》"))
+        req = await wait_frame(ws, "command.request")
+        await svc.handle_event(
+            "dev1",
+            frame(
+                "command.result",
+                command_id=req["command_id"],
+                status="failed",
+                error={"code": "NOT_AVAILABLE", "message": "book unavailable"},
+                result={},
+            ),
+        )
+        reply = await asyncio.wait_for(task, timeout=1)
+        assert reply == "设备当前无法打开该书籍。"
+    finally:
+        await cleanup(svc, store, conn)
+
+
+@pytest.mark.asyncio
+async def test_voice_compound_open_book_skips_state_settle_and_runs_next_step(tmp_path):
+    svc, store, ws, conn = await setup(tmp_path)
+    try:
+        task = asyncio.create_task(svc.handle_voice_transcript("dev1", "打开《三体》，然后回到首页"))
+        book_req = await wait_frame(ws, "command.request")
+        assert book_req["action"] == "app.open_book"
+        assert book_req["params"] == {"query": "三体"}
+        assert book_req["expected_state_version"] == 1
+        await svc.handle_event(
+            "dev1",
+            frame(
+                "command.result",
+                command_id=book_req["command_id"],
+                status="succeeded",
+                started_state_version=1,
+                completed_state_version=1,
+                result={"book_title": "三体", "query": "三体"},
+            ),
+        )
+        # Opening is deferred until Voice closes; the next step must not wait
+        # for a projection update.
+        home_req = await wait_frame(ws, "command.request", timeout=0.3)
+        assert home_req["action"] == "app.go_home"
+        assert home_req["expected_state_version"] == 1
+        await svc.handle_event(
+            "dev1",
+            frame(
+                "command.result",
+                command_id=home_req["command_id"],
+                status="succeeded",
+                started_state_version=1,
+                completed_state_version=2,
+                result={},
+            ),
+        )
+        reply = await asyncio.wait_for(task, timeout=1)
+        assert reply == "已打开《三体》。已返回首页。"
+    finally:
+        await cleanup(svc, store, conn)
+
+
+@pytest.mark.asyncio
 async def test_voice_fast_path_unmatched_returns_none(tmp_path):
     svc, store, ws, conn = await setup(tmp_path)
     try:

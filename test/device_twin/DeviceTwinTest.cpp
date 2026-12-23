@@ -73,6 +73,19 @@ struct FakeHost : TwinHost {
   int mediaPlayCalls = 0;
   int lastMediaIndex = -1;
 
+  MediaPlayStatus mediaQueryStatus = MediaPlayStatus::Ok;
+  std::string mediaQueryTitle;
+  int mediaQueryIndex = -1;
+  int mediaQueryCount = 0;
+  bool mediaQueryHasCount = false;
+  int mediaQueryCalls = 0;
+  std::string lastMediaQuery;
+
+  BookOpenStatus bookStatus = BookOpenStatus::Ok;
+  std::string bookTitle;
+  int bookOpenCalls = 0;
+  std::string lastBookQuery;
+
   FakeHost() {
     state.reader.pageIndex = 5;
     state.reader.pageCount = 20;
@@ -103,6 +116,23 @@ struct FakeHost : TwinHost {
     info = mediaInfo;
     if (info.trackIndex < 0) info.trackIndex = index;
     return mediaStatus;
+  }
+  MediaPlayStatus twinMediaPlayQuery(const char* query, MediaPlayInfo& info) override {
+    ++mediaQueryCalls;
+    lastMediaQuery = query != nullptr ? query : "";
+    info = MediaPlayInfo{};
+    copyUtf8(info.trackTitle, sizeof(info.trackTitle), mediaQueryTitle.c_str());
+    info.trackIndex = mediaQueryIndex;
+    info.trackCount = mediaQueryCount;
+    info.hasTrackCount = mediaQueryHasCount;
+    return mediaQueryStatus;
+  }
+  BookOpenStatus twinOpenBook(const char* query, BookOpenInfo& info) override {
+    ++bookOpenCalls;
+    lastBookQuery = query != nullptr ? query : "";
+    info = BookOpenInfo{};
+    copyUtf8(info.bookTitle, sizeof(info.bookTitle), bookTitle.c_str());
+    return bookStatus;
   }
   uint32_t twinSettledFrames() const override { return settled; }
 
@@ -184,6 +214,17 @@ struct FakeHost : TwinHost {
     changed = settingChanged;
     return settingsSetStatus;
   }
+};
+
+// A host implementing only the original hooks must still compile and reject
+// new goal actions truthfully through the default implementations.
+struct LegacyHost : TwinHost {
+  void twinCollectState(StateData&) override {}
+  bool twinNavigate(const NavigationRequest&) override { return false; }
+  NavigationPoll twinPollNavigation(const NavigationRequest&, uint32_t) override { return NavigationPoll::Failed; }
+  void twinCancelNavigation() override {}
+  bool twinStopPlayback() override { return false; }
+  uint32_t twinSettledFrames() const override { return 0; }
 };
 
 TwinState makeState(int64_t& versionOut) {
@@ -511,6 +552,35 @@ TEST(TwinCodec, ParsesUiAndSettingsCommandParams) {
   EXPECT_STREQ(frame.request.valueString, "alice");
 }
 
+TEST(TwinCodec, ParsesQueryAndOpenBookParams) {
+  RelayFrame frame;
+  ASSERT_TRUE(parseCommandJson(makeCommand("c-media-query", "media.play", "{\"query\":\"周杰伦 晴天\"}"), frame));
+  EXPECT_EQ(parseAction(frame.request.action), Action::MediaPlay);
+  ASSERT_EQ(frame.request.query.type, ParamValue::Type::String);
+  EXPECT_STREQ(frame.request.queryValue, "周杰伦 晴天");
+  EXPECT_EQ(frame.request.index.type, ParamValue::Type::Missing);
+  EXPECT_FALSE(frame.request.paramsOverflow);
+
+  ASSERT_TRUE(parseCommandJson(makeCommand("c-book", "app.open_book", "{\"query\":\"三体\"}"), frame));
+  EXPECT_EQ(parseAction(frame.request.action), Action::OpenBook);
+  EXPECT_STREQ(actionName(Action::OpenBook), "app.open_book");
+  ASSERT_EQ(frame.request.query.type, ParamValue::Type::String);
+  EXPECT_STREQ(frame.request.queryValue, "三体");
+
+  // Both index and query may be present at the parser layer; the executor
+  // rejects the ambiguous combination.
+  ASSERT_TRUE(parseCommandJson(makeCommand("c-both", "media.play", "{\"index\":1,\"query\":\"晴天\"}"), frame));
+  EXPECT_EQ(frame.request.index.type, ParamValue::Type::Int);
+  EXPECT_EQ(frame.request.query.type, ParamValue::Type::String);
+  ASSERT_TRUE(parseCommandJson(makeCommand("c-query-bool", "media.play", "{\"query\":true}"), frame));
+  EXPECT_EQ(frame.request.query.type, ParamValue::Type::Bool);
+
+  // Overlong queries are flagged as overflow instead of silently truncated.
+  const std::string oversized = "{\"query\":\"" + std::string(Limit::kQuery + 8, 'x') + "\"}";
+  ASSERT_TRUE(parseCommandJson(makeCommand("c-query-long", "app.open_book", oversized), frame));
+  EXPECT_TRUE(frame.request.paramsOverflow);
+}
+
 TEST(TwinTypes, Utf8CopyTruncatesSafely) {
   char out[8];
   copyUtf8(out, sizeof(out), "你好世界");  // each char 3 bytes, cap allows 7 bytes -> 2 chars
@@ -811,6 +881,131 @@ TEST_F(ExecutorTest, MediaPlayReportsLibraryResultAndFailures) {
   submit(stopWithIndex, 1000);
   EXPECT_TRUE(has(capture_.last(), "\"code\":\"INVALID_PARAMS\""));
   EXPECT_EQ(static_cast<size_t>(host_.mediaPlayCalls), callsBefore);
+}
+
+TEST_F(ExecutorTest, MediaPlayQueryResolvesTrackAndReportsNotFound) {
+  host_.mediaQueryStatus = MediaPlayStatus::Ok;
+  host_.mediaQueryTitle = "晴天";
+  host_.mediaQueryIndex = 2;
+  host_.mediaQueryCount = 10;
+  host_.mediaQueryHasCount = true;
+  RelayFrame queryFrame;
+  ASSERT_TRUE(parseCommandJson(makeCommand("mq-1", "media.play", "{\"query\":\"周杰伦 晴天\"}", 999), queryFrame));
+  submit(queryFrame, 1000);
+  EXPECT_EQ(host_.mediaQueryCalls, 1);
+  EXPECT_EQ(host_.lastMediaQuery, "周杰伦 晴天");
+  EXPECT_EQ(host_.mediaPlayCalls, 0);
+  EXPECT_TRUE(has(capture_.frames[0], "\"type\":\"command.accepted\""));
+  const std::string& ok = capture_.last();
+  EXPECT_TRUE(has(ok, "\"status\":\"succeeded\""));
+  EXPECT_TRUE(has(ok, "\"track_title\":\"晴天\""));
+  EXPECT_TRUE(has(ok, "\"track_index\":2"));
+  EXPECT_TRUE(has(ok, "\"track_count\":10"));
+  EXPECT_TRUE(has(ok, "\"query\":\"周杰伦 晴天\""));
+
+  host_.mediaQueryStatus = MediaPlayStatus::NotFound;
+  host_.mediaQueryTitle.clear();
+  host_.mediaQueryIndex = -1;
+  host_.mediaQueryCount = 4;
+  host_.mediaQueryHasCount = true;
+  submit(req("mq-2", "media.play", "{\"query\":\"找不到的歌\"}"), 1000);
+  EXPECT_EQ(host_.lastMediaQuery, "找不到的歌");
+  const std::string& missing = capture_.last();
+  EXPECT_TRUE(has(missing, "\"status\":\"failed\""));
+  EXPECT_TRUE(has(missing, "\"code\":\"NOT_FOUND\""));
+  EXPECT_TRUE(has(missing, "\"query\":\"找不到的歌\""));
+  EXPECT_TRUE(has(missing, "\"track_count\":4"));
+  EXPECT_FALSE(has(missing, "\"track_index\""));
+
+  host_.mediaQueryStatus = MediaPlayStatus::NotAvailable;
+  host_.mediaQueryCount = 0;
+  host_.mediaQueryHasCount = true;
+  submit(req("mq-3", "media.play", "{\"query\":\"晴天\"}"), 1000);
+  const std::string& unavailable = capture_.last();
+  EXPECT_TRUE(has(unavailable, "\"status\":\"failed\""));
+  EXPECT_TRUE(has(unavailable, "\"code\":\"NOT_AVAILABLE\""));
+  EXPECT_TRUE(has(unavailable, "\"track_count\":0"));
+
+  const size_t queryCallsBefore = static_cast<size_t>(host_.mediaQueryCalls);
+  submit(req("mq-both", "media.play", "{\"index\":1,\"query\":\"晴天\"}"), 1000);
+  EXPECT_TRUE(has(capture_.last(), "\"code\":\"INVALID_PARAMS\""));
+  submit(req("mq-empty", "media.play", "{\"query\":\"\"}"), 1000);
+  EXPECT_TRUE(has(capture_.last(), "\"code\":\"INVALID_PARAMS\""));
+  submit(req("mq-blank", "media.play", "{\"query\":\"   \"}"), 1000);
+  EXPECT_TRUE(has(capture_.last(), "\"code\":\"INVALID_PARAMS\""));
+  submit(req("mq-number", "media.play", "{\"query\":5}"), 1000);
+  EXPECT_TRUE(has(capture_.last(), "\"code\":\"INVALID_PARAMS\""));
+  submit(req("mq-control", "media.play", "{\"query\":\"a\\nb\"}"), 1000);
+  EXPECT_TRUE(has(capture_.last(), "\"code\":\"INVALID_PARAMS\""));
+  const std::string overlong = "{\"query\":\"" + std::string(Limit::kQuery + 8, 'x') + "\"}";
+  submit(req("mq-overflow", "media.play", overlong), 1000);
+  EXPECT_TRUE(has(capture_.last(), "\"code\":\"INVALID_PARAMS\""));
+  RelayFrame stopWithQuery;
+  ASSERT_TRUE(parseCommandJson(makeCommand("mq-on-stop", "tts.stop", "{\"query\":\"晴天\"}", 999, "boot-old", "dev-1",
+                                            5000, "emergency", false),
+                               stopWithQuery));
+  submit(stopWithQuery, 1000);
+  EXPECT_TRUE(has(capture_.last(), "\"code\":\"INVALID_PARAMS\""));
+  EXPECT_EQ(static_cast<size_t>(host_.mediaQueryCalls), queryCallsBefore);
+}
+
+TEST_F(ExecutorTest, OpenBookResolvesTitleAndReportsNotFound) {
+  host_.bookStatus = BookOpenStatus::Ok;
+  host_.bookTitle = "三体";
+  RelayFrame frame;
+  ASSERT_TRUE(parseCommandJson(makeCommand("ob-1", "app.open_book", "{\"query\":\"三体\"}", 999), frame));
+  submit(frame, 1000);
+  EXPECT_EQ(host_.bookOpenCalls, 1);
+  EXPECT_EQ(host_.lastBookQuery, "三体");
+  EXPECT_TRUE(has(capture_.frames[0], "\"type\":\"command.accepted\""));
+  const std::string& ok = capture_.last();
+  EXPECT_TRUE(has(ok, "\"status\":\"succeeded\""));
+  EXPECT_TRUE(has(ok, "\"book_title\":\"三体\""));
+  EXPECT_TRUE(has(ok, "\"query\":\"三体\""));
+
+  host_.bookStatus = BookOpenStatus::NotFound;
+  host_.bookTitle.clear();
+  submit(req("ob-2", "app.open_book", "{\"query\":\"不存在的书\"}"), 1000);
+  const std::string& missing = capture_.last();
+  EXPECT_TRUE(has(missing, "\"status\":\"failed\""));
+  EXPECT_TRUE(has(missing, "\"code\":\"NOT_FOUND\""));
+  EXPECT_TRUE(has(missing, "\"query\":\"不存在的书\""));
+  EXPECT_FALSE(has(missing, "\"book_title\""));
+
+  host_.bookStatus = BookOpenStatus::NotAvailable;
+  submit(req("ob-3", "app.open_book", "{\"query\":\"三体\"}"), 1000);
+  const std::string& unavailable = capture_.last();
+  EXPECT_TRUE(has(unavailable, "\"status\":\"failed\""));
+  EXPECT_TRUE(has(unavailable, "\"code\":\"NOT_AVAILABLE\""));
+
+  const size_t callsBefore = static_cast<size_t>(host_.bookOpenCalls);
+  submit(req("ob-missing", "app.open_book", "{}"), 1000);
+  EXPECT_TRUE(has(capture_.last(), "\"code\":\"INVALID_PARAMS\""));
+  submit(req("ob-empty", "app.open_book", "{\"query\":\"\"}"), 1000);
+  EXPECT_TRUE(has(capture_.last(), "\"code\":\"INVALID_PARAMS\""));
+  submit(req("ob-blank", "app.open_book", "{\"query\":\" \\t \"}"), 1000);
+  EXPECT_TRUE(has(capture_.last(), "\"code\":\"INVALID_PARAMS\""));
+  submit(req("ob-number", "app.open_book", "{\"query\":1}"), 1000);
+  EXPECT_TRUE(has(capture_.last(), "\"code\":\"INVALID_PARAMS\""));
+  submit(req("ob-extra", "app.open_book", "{\"query\":\"三体\",\"index\":1}"), 1000);
+  EXPECT_TRUE(has(capture_.last(), "\"code\":\"INVALID_PARAMS\""));
+  submit(req("ob-control", "app.open_book", "{\"query\":\"a\\nb\"}"), 1000);
+  EXPECT_TRUE(has(capture_.last(), "\"code\":\"INVALID_PARAMS\""));
+  const std::string overlong = "{\"query\":\"" + std::string(Limit::kQuery + 8, 'x') + "\"}";
+  submit(req("ob-overflow", "app.open_book", overlong), 1000);
+  EXPECT_TRUE(has(capture_.last(), "\"code\":\"INVALID_PARAMS\""));
+  EXPECT_EQ(static_cast<size_t>(host_.bookOpenCalls), callsBefore);
+}
+
+TEST(TwinHost, LegacyHostDefaultsRejectGoalActionsSafely) {
+  LegacyHost host;
+  MediaPlayInfo mediaInfo{};
+  EXPECT_EQ(host.twinMediaPlayQuery("晴天", mediaInfo), MediaPlayStatus::NotAvailable);
+  EXPECT_EQ(mediaInfo.trackIndex, -1);
+  BookOpenInfo bookInfo{};
+  EXPECT_EQ(host.twinOpenBook("三体", bookInfo), BookOpenStatus::NotAvailable);
+  EXPECT_STREQ(bookInfo.bookTitle, "");
+  EXPECT_FALSE(host.twinOpenAction("app.open_book"));
 }
 
 TEST_F(ExecutorTest, OpenAppCarriesAiHubActionToHost) {

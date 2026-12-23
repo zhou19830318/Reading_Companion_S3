@@ -21,7 +21,7 @@ class StatusBarSettingsActivity final : public Activity {
   ButtonNavigator buttonNavigator;
 
   int selectedIndex = 0;
-  // Decided in onEnter() based on halClock.isAvailable() so clock entries are hidden on X4.
+  // Decided in onEnter() based on halClock.hasTimeSource() so clock entries are hidden only when no time source exists.
   int visibleItemCount = 0;
 
   void handleSelection();

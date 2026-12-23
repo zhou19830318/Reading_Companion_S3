@@ -23,7 +23,39 @@ FRAME_40MS = b"\x01\x02" * 640  # 1280 bytes, 16 kHz mono s16le
 
 
 @pytest.fixture()
-def client():
+def client(monkeypatch):
+    # The default mock ASR transcript asks about the weather, which now runs
+    # real server-side weather retrieval. Stub the single upstream seam so the
+    # e2e suite stays offline and deterministic.
+    from relay import weather
+
+    async def fake_get_text(self, url, params=None, timeout=None):
+        if url.startswith("https://api.ip.sb/ip"):
+            return "223.5.5.5"
+        if url.startswith("https://api.ip.sb/geoip/"):
+            return json.dumps(
+                {"ip": "223.5.5.5", "city": "常州", "latitude": 31.7736, "longitude": 119.9540}
+            )
+        if url.startswith("https://geocoding-api.open-meteo.com/"):
+            return json.dumps(
+                {"results": [{"name": "常州", "latitude": 31.7736, "longitude": 119.9540}]}
+            )
+        if url.startswith("https://api.open-meteo.com/v1/forecast"):
+            return json.dumps(
+                {
+                    "current": {"temperature_2m": 21.4, "weather_code": 0},
+                    "daily": {
+                        "time": ["2026-11-16", "2026-11-17"],
+                        "temperature_2m_max": [21.2, 20.0],
+                        "temperature_2m_min": [13.4, 12.2],
+                        "weather_code": [1, 2],
+                        "precipitation_probability_max": [10, 20],
+                    },
+                }
+            )
+        raise weather.WeatherError("upstream_unavailable")
+
+    monkeypatch.setattr(weather.WeatherStore, "_get_text", fake_get_text)
     reload_settings()
     with TestClient(app) as c:
         yield c
@@ -58,6 +90,7 @@ def test_healthz_and_readyz(client):
     assert ready.status_code == 200
     assert ready.json()["asr"] == "configured"
     assert ready.json()["llm"] == "configured"
+    assert ready.json()["search"] == "missing_config"
 
 
 def test_device_config_requires_valid_token(client):

@@ -15,7 +15,7 @@
 #include <HalAudio.h>
 #endif
 
-#if defined(ONEPAGE_S3)
+#if BOARD_HAS_MIC
 #include <HalMicrophone.h>
 #include <Recorder.h>
 #endif
@@ -62,6 +62,15 @@ void runSensorReport() {
   }
 #else
   LOG_INF("HW", "RTC not fitted on this board");
+  uint8_t hour = 0;
+  uint8_t minute = 0;
+  if (halClock.hasTimeSource()) {
+    if (halClock.getTime(hour, minute)) {
+      LOG_INF("HW", "System clock (SNTP): %02u:%02u", hour, minute);
+    } else {
+      LOG_INF("HW", "System clock not set (waiting for SNTP)");
+    }
+  }
 #endif
 
 #if BOARD_HAS_ACCEL
@@ -92,7 +101,7 @@ void runAccelReport() {
 }
 
 bool runAudioLoopback(uint32_t seconds) {
-#if defined(ONEPAGE_S3)
+#if BOARD_HAS_MIC
   HalPowerManager::Lock powerLock;
   Voice::Recorder recorder;
   recorder.setVadThreshold(0);
@@ -125,6 +134,7 @@ bool runAudioLoopback(uint32_t seconds) {
           static_cast<long>(recorder.peak()), static_cast<long>(recorder.dcOffset()),
           static_cast<unsigned>(recorder.samples()));
 
+#if BOARD_HAS_SPEAKER
   if (!AUDIO.begin()) {
     LOG_ERR("HW", "AUDIO begin failed");
     return false;
@@ -150,14 +160,18 @@ bool runAudioLoopback(uint32_t seconds) {
   LOG_INF("HW", "AUDIO loopback %s", ok ? "played" : "failed");
   return ok;
 #else
+  LOG_INF("HW", "MIC: captured (no speaker fitted; skipping loopback playback)");
+  return true;
+#endif
+#else
   (void)seconds;
-  LOG_ERR("HW", "Audio loopback not supported on this target");
+  LOG_ERR("HW", "Microphone not supported on this target");
   return false;
 #endif
 }
 
 bool runMaxVolumeTest(uint32_t seconds) {
-#if defined(ONEPAGE_S3)
+#if BOARD_HAS_SPEAKER
   HalPowerManager::Lock powerLock;
   if (!AUDIO.begin()) {
     LOG_ERR("HW", "AUDIO begin failed");
@@ -219,9 +233,14 @@ void runHardwareSelfTest() {
   }
   LOG_INF("HW", "SPK: beep returned %d", beepOk ? 1 : 0);
   delay(100);
+#else
+  LOG_INF("HW", "SPK: not fitted, skipping speaker test");
+#endif
+
+#if BOARD_HAS_MIC
   runAudioLoopback(2);
 #else
-  LOG_INF("HW", "SPK: not fitted, skipping audio tests");
+  LOG_INF("HW", "MIC: not fitted, skipping audio tests");
 #endif
 
   LOG_INF("HW", "=== hardware self-test done ===");

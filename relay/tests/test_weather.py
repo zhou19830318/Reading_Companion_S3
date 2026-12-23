@@ -48,6 +48,10 @@ IPSB_IP = "https://api.ip.sb/ip"
 IPINFO_GEO = "https://ipinfo.io/"
 IPAPI_GEO = "http://ip-api.com/json/"
 OPEN_METEO = "https://api.open-meteo.com/v1/forecast"
+GEOCODING = "https://geocoding-api.open-meteo.com/v1/search"
+CITY_GEO_OK = {
+    "results": [{"name": "北京", "latitude": 39.9042, "longitude": 116.4074, "country": "中国"}]
+}
 
 
 class FakeUpstream:
@@ -56,11 +60,15 @@ class FakeUpstream:
     def __init__(self, responses: dict[str, object]):
         self.responses = responses
         self.calls: list[str] = []
+        self.params: list[dict | None] = []
 
     async def __call__(self, url: str, params=None, timeout=None):
         self.calls.append(url)
+        self.params.append(params)
         for prefix, payload in self.responses.items():
             if url.startswith(prefix):
+                if callable(payload):
+                    payload = payload(url, params)
                 if isinstance(payload, Exception):
                     raise payload
                 return payload if isinstance(payload, str) else json.dumps(payload)
@@ -104,6 +112,59 @@ def test_weather_codes_map_to_the_eight_categories():
     # Unknown / missing codes read as cloudy rather than dropping the line.
     assert weather.category_for(None) == weather.UNKNOWN_CATEGORY
     assert weather.category_for("nonsense") == weather.UNKNOWN_CATEGORY
+
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        ("今天天气怎么样", None),
+        ("外面天气怎么样", None),
+        ("本地天气怎么样", None),
+        ("最近天气怎么样", None),
+        ("明天会下雨吗", None),
+        ("天气怎么样", None),
+        ("北京今天天气怎么样", "北京"),
+        ("查一下杭州天气", "杭州"),
+        ("上海明天会下雨吗", "上海"),
+        ("帮我查查北京市天气", "北京"),
+        ("深圳现在多少度", "深圳"),
+        ("What's the weather in Beijing?", "Beijing"),
+    ],
+)
+def test_extract_city(text, expected):
+    assert weather.extract_city(text) == expected
+
+
+FORECAST_PAYLOAD = {
+    "city": "常州",
+    "current": {"t": 21, "w": 2},
+    "days": [
+        {"d": "2026-11-16", "hi": 21, "lo": 13, "w": 1, "rain": 10},
+        {"d": "2026-11-17", "hi": 20, "lo": 12, "w": 2, "rain": 20},
+        {"d": "2026-11-18", "hi": 18, "lo": 11, "w": 4, "rain": 80},
+    ],
+}
+
+
+def test_format_weather_answer_selects_day_and_is_deterministic():
+    assert weather.format_weather_answer(FORECAST_PAYLOAD, "今天天气怎么样") == (
+        "常州今天多云，当前 21℃，气温 13～21℃，降水概率 10%。数据来源：Open-Meteo。"
+    )
+    assert weather.format_weather_answer(FORECAST_PAYLOAD, "明天天气怎么样") == (
+        "常州明天阴，气温 12～20℃，降水概率 20%。数据来源：Open-Meteo。"
+    )
+    assert weather.format_weather_answer(FORECAST_PAYLOAD, "后天天气怎么样") == (
+        "常州后天小雨，气温 11～18℃，降水概率 80%。数据来源：Open-Meteo。"
+    )
+    stale = weather.format_weather_answer({**FORECAST_PAYLOAD, "stale": True}, "今天天气怎么样")
+    assert stale.endswith("以上为最近一次缓存的天气数据。数据来源：Open-Meteo。")
+    current_only = weather.format_weather_answer(
+        {"city": "常州", "current": {"t": 21, "w": 2}, "days": []}
+    )
+    assert current_only == "常州现在多云，21℃。数据来源：Open-Meteo。"
+    assert weather.format_weather_answer({"city": "常州", "days": []}) == (
+        "暂时无法获取天气信息，请稍后再试。"
+    )
 
 
 # ------------------------------------------------------------------------- store
@@ -240,6 +301,72 @@ def test_a_pinned_location_skips_geocoding(monkeypatch):
         reload_settings()
 
 
+# ------------------------------------------------------------- named cities
+
+
+def test_named_city_geocodes_and_caches_forecast(monkeypatch):
+    fake = FakeUpstream({GEOCODING: CITY_GEO_OK, OPEN_METEO: OPEN_METEO_OK})
+    monkeypatch.setattr(weather.WeatherStore, "_get_text", fake)
+    store = weather.WeatherStore(get_settings())
+
+    first = asyncio.run(store.get_city("北京", 5))
+    second = asyncio.run(store.get_city("北京", 5))
+
+    assert first["city"] == "北京"
+    assert second["city"] == "北京"
+    assert first["days"][0] == {"d": "2026-11-16", "hi": 21, "lo": 13, "w": 1, "rain": 10}
+    assert fake.calls[0].startswith(GEOCODING)
+    assert fake.params[0]["name"] == "北京"
+    assert fake.params[0]["format"] == "json"
+    assert sum(1 for call in fake.calls if call.startswith(GEOCODING)) == 1
+    assert sum(1 for call in fake.calls if call.startswith(OPEN_METEO)) == 1
+    assert not any("ip.sb" in call for call in fake.calls)
+
+
+def test_named_city_with_shi_suffix_falls_back_to_base_name(monkeypatch):
+    def geocode(url, params):
+        if params and params.get("name") == "北京":
+            return CITY_GEO_OK
+        return {"results": []}
+
+    fake = FakeUpstream({GEOCODING: geocode, OPEN_METEO: OPEN_METEO_OK})
+    monkeypatch.setattr(weather.WeatherStore, "_get_text", fake)
+    store = weather.WeatherStore(get_settings())
+
+    payload = asyncio.run(store.get_city("北京市", 5))
+    assert payload["city"] == "北京"
+    assert fake.params[0]["name"] == "北京市"
+    assert fake.params[1]["name"] == "北京"
+
+
+def test_named_city_unknown_raises_city_not_found(monkeypatch):
+    fake = FakeUpstream({GEOCODING: {"results": []}})
+    monkeypatch.setattr(weather.WeatherStore, "_get_text", fake)
+    store = weather.WeatherStore(get_settings())
+    with pytest.raises(weather.WeatherError) as excinfo:
+        asyncio.run(store.get_city("火星", 5))
+    assert excinfo.value.code == "city_not_found"
+    assert excinfo.value.status == 404
+
+
+def test_named_city_upstream_failure_raises_geo_failed(monkeypatch):
+    fake = FakeUpstream({GEOCODING: weather.WeatherError("upstream_unavailable")})
+    monkeypatch.setattr(weather.WeatherStore, "_get_text", fake)
+    store = weather.WeatherStore(get_settings())
+    with pytest.raises(weather.WeatherError) as excinfo:
+        asyncio.run(store.get_city("北京", 5))
+    assert excinfo.value.code == "geo_failed"
+    assert excinfo.value.status == 502
+
+
+def test_named_city_rejects_empty_or_control_names():
+    store = weather.WeatherStore(get_settings())
+    for bad in ("", "   ", "北京\n上海"):
+        with pytest.raises(weather.WeatherError) as excinfo:
+            asyncio.run(store.get_city(bad, 5))
+        assert excinfo.value.code == "city_not_found"
+
+
 # ------------------------------------------------------------------------- route
 
 
@@ -292,3 +419,29 @@ def test_route_days_parameter_is_clamped_to_the_configured_maximum(client, monke
 
     body = client.get("/api/v1/weather", params={"days": 99}, headers=HEADERS).json()
     assert len(body["days"]) == get_settings().weather_days
+
+
+def test_route_accepts_named_city_and_text_query(client, monkeypatch):
+    fake = FakeUpstream({GEOCODING: CITY_GEO_OK, OPEN_METEO: OPEN_METEO_OK})
+    monkeypatch.setattr(weather.WeatherStore, "_get_text", fake)
+
+    r = client.get("/api/v1/weather", params={"city": "北京"}, headers=HEADERS)
+    assert r.status_code == 200
+    body = r.json()
+    assert body["ok"] is True
+    assert body["city"] == "北京"
+    assert fake.calls[0].startswith(GEOCODING)
+    assert not any("ip.sb" in call or "ipinfo" in call or "ip-api" in call for call in fake.calls)
+
+    r2 = client.get("/api/v1/weather", params={"query": "北京今天天气怎么样"}, headers=HEADERS)
+    assert r2.status_code == 200
+    assert r2.json()["city"] == "北京"
+
+
+def test_route_named_city_not_found_is_404(client, monkeypatch):
+    fake = FakeUpstream({GEOCODING: {"results": []}})
+    monkeypatch.setattr(weather.WeatherStore, "_get_text", fake)
+
+    r = client.get("/api/v1/weather", params={"city": "火星"}, headers=HEADERS)
+    assert r.status_code == 404
+    assert r.json() == {"ok": False, "error": "city_not_found"}

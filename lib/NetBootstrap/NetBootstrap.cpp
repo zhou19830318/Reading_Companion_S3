@@ -2,6 +2,7 @@
 #include <Logging.h>
 #include <NetBootstrap.h>
 #include <esp_heap_caps.h>
+#include <esp_sntp.h>
 #include <mbedtls/platform.h>
 #include <sys/time.h>
 
@@ -69,16 +70,18 @@ void ensureTlsAllocator() {
 bool systemTimeValid() { return time(nullptr) >= MIN_VALID_EPOCH; }
 
 // esp_crt_bundle rejects certificates whose not-before/not-after dates exclude
-// the current time. This board has no RTC and the app's NTP sync is gated on
-// halClock.isAvailable() (false on OnePage), so the system clock is at the
-// epoch until something sets it — and every HTTPS/wss handshake then fails.
-// Sync once, bounded, before TLS. Returns false when the clock still looks
-// wrong; the caller reports it.
+// the current time. Boards without an RTC (C61) start at the epoch until SNTP
+// or a server timestamp sets the system clock — and every HTTPS/wss handshake
+// before that fails. Sync once, bounded, before TLS. Returns false when the
+// clock still looks wrong; the caller reports it.
 bool ensureSystemTime() {
   if (systemTimeValid()) return true;
 
   LOG_INF("NET", "system clock unset, syncing via SNTP");
-  configTzTime("UTC0", "pool.ntp.org", "time.nist.gov");
+  // aliyun first: pool.ntp.org is frequently unroutable from mainland China,
+  // where most devices are deployed.
+  sntp_set_sync_status(SNTP_SYNC_STATUS_RESET);
+  configTzTime("UTC0", "ntp.aliyun.com", "cn.pool.ntp.org", "pool.ntp.org");
 
   constexpr int kAttempts = 50;  // 5 s
   for (int i = 0; i < kAttempts; ++i) {
@@ -90,6 +93,28 @@ bool ensureSystemTime() {
   }
 
   LOG_ERR("NET", "NTP sync timed out — TLS certificate validation will fail");
+  return false;
+}
+
+bool syncSystemTimeNow() {
+  // Used by the manual "Sync clock now" path (including C61 where the RAM
+  // clock may already be valid from boot auto-sync). configTzTime restarts
+  // SNTP; wait for the sync-complete status rather than only checking
+  // systemTimeValid(), which would return immediately on an already-set clock.
+  LOG_INF("NET", "refreshing system clock via SNTP");
+  sntp_set_sync_status(SNTP_SYNC_STATUS_RESET);
+  configTzTime("UTC0", "ntp.aliyun.com", "cn.pool.ntp.org", "pool.ntp.org");
+
+  constexpr int kAttempts = 50;  // 5 s
+  for (int i = 0; i < kAttempts; ++i) {
+    if (sntp_get_sync_status() == SNTP_SYNC_STATUS_COMPLETED && systemTimeValid()) {
+      LOG_INF("NET", "clock refreshed: epoch %lld", static_cast<long long>(time(nullptr)));
+      return true;
+    }
+    delay(100);
+  }
+
+  LOG_ERR("NET", "NTP refresh timed out");
   return false;
 }
 

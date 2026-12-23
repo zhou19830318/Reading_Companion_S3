@@ -3,6 +3,7 @@
 #include <Arduino.h>
 #include <Wire.h>
 
+#include "BoardFeatures.h"
 #include "HalGPIO.h"
 
 class HalClock;
@@ -42,9 +43,33 @@ class HalClock {
   void begin();
 
   // True if a physical RTC (DS3231 on X3, PCF8563 on OnePage V3.1) is present.
-  // Boards without one can still return time: see the system-clock fallback in
-  // getDateTime()/getTime() below.
+  // Boards without one (C61) can still return time from the SNTP-seeded system
+  // clock: see hasTimeSource() for the UI/settings capability and the
+  // system-clock fallback in getDateTime()/getTime() below.
   bool isAvailable() const { return _available; }
+
+  // True when this board has a usable clock source at all: a fitted RTC and/or
+  // the SNTP-backed system clock. C61 has no physical RTC but still exposes the
+  // status-bar clock, offset picker and "sync now" settings; legacy X4 boards
+  // (no RTC fitted at runtime) stay hidden as before.
+  bool hasTimeSource() const {
+#if BOARD_HAS_RTC
+    return _available;
+#else
+    return true;  // SNTP-backed system clock
+#endif
+  }
+
+  // True when the current wall-clock time can be read right now. On RTC boards
+  // this is the RTC validity (VL bit); on C61 it means SNTP has set the
+  // RAM-only system clock since boot/power loss.
+  bool hasValidTime() const { return getDateTime().valid; }
+
+  // True when the clock needs an SNTP sync. On RTC boards this only flags a
+  // lost/invalid RTC time; first-time sync debouncing still uses
+  // SETTINGS.clockHasBeenSynced in the caller. On C61 the system clock is
+  // RAM-only, so every boot needs SNTP again regardless of the persisted flag.
+  bool needsSync() const;
 
   // Get current hour (0-23) and minute (0-59) in UTC.
   // Returns false when the clock is unset (no RTC and no SNTP sync yet, or the
@@ -71,7 +96,9 @@ class HalClock {
 
   // Sync the RTC (or, on boards without one, the SNTP-seeded system clock) from
   // an NTP server. Requires WiFi to be connected. Blocks for up to ~5s while
-  // waiting for the SNTP response. Returns true if the clock was updated.
+  // waiting for the SNTP response. Returns true if the clock was updated. On
+  // C61 this always performs a fresh SNTP request, even when the RAM clock is
+  // already valid (manual "sync now" must actually re-sync).
   //
   // Debouncing (skip if already synced once) is enforced by the caller, not here,
   // so the HAL stays free of any app-layer settings dependency.
@@ -79,9 +106,10 @@ class HalClock {
 
   // Set the clock from a caller-supplied date and time (manual time setting, or
   // a sync source other than NTP). year/month/day must be a real date.
-  // On success the RTC is written and the system clock (time()/gettimeofday())
+  // On RTC boards the RTC is written and the system clock (time()/gettimeofday())
   // is seeded from it, so offline code that reads time() agrees with the panel.
-  // Returns false when no RTC is fitted or the I2C write fails.
+  // On C61 the system clock is set directly. Returns false on an invalid date
+  // or hardware failure.
   bool setDateTime(uint16_t year, uint8_t month, uint8_t day, uint8_t hour, uint8_t minute, uint8_t second = 0);
 
   // Seed the system clock (time()/gettimeofday()) from the RTC. The RTC is kept

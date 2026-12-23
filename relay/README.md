@@ -123,6 +123,24 @@ Ask AI（阅读中提问）、字典/词汇卡片（`mode="dict"` / `mode="word"
 `stream=true` 走 SSE（`llm.start` / `llm.delta` / `session.done` / `error`）。
 `mode` 为空时按普通对话处理，`dict`/`word` 使用卡片提示词与较小的输出上限。
 
+实时事实问题由服务端检索回答，不交给模型凭空猜测（`dict`/`word` 卡片模式
+不触发检索）：
+
+- **天气**：走 Open-Meteo，含城市名的问题先按名称地理编码，再由
+  `weather.format_weather_answer` 生成确定性中文回答（不调用 LLM）。
+- **网页搜索**：显式搜索/新闻/实时价格等请求要求显式配置搜索 provider
+  （`WEB_SEARCH_PROVIDER=tavily|brave|serpapi|searxng|bing|custom`；Tavily/Brave/
+  SerpAPI 需 `WEB_SEARCH_API_KEY`，SeArXNG/custom 需 `WEB_SEARCH_BASE_URL`，
+  `bing` 使用免密钥的必应 RSS，适合生产网络）。检索到的结果与来源注入系统
+  提示词，模型只能依据这些片段回答并在末尾列出来源。
+  另接受别名 `SEARCH_PROVIDER`、`SEARCH_API_KEY`、`TAVILY_API_KEY`、
+  `BRAVE_SEARCH_API_KEY`、`SEARCH_BASE_URL`；超时与条数由
+  `WEB_SEARCH_TIMEOUT_S`（默认 8）和 `WEB_SEARCH_MAX_RESULTS`（默认 5）控制。
+- **如实失败**：未配置、无结果或上游不可达时返回固定的中文说明（如
+  `当前未配置网页搜索服务，无法查询实时信息。`），不调用 LLM，也不编造答案。
+  普通对话仍保持默认系统提示词；`/readyz` 仅报告
+  `"search":"configured"|"missing_config"`，不暴露 key 或 URL。
+
 认证：管理员 token 与设备 token 均可用（与 `/api/v1/image` 相同）；
 两者都未配置时端点拒绝。设备侧没有直连模型或其它后端的路径——
 relay 不可达即本轮失败，界面显示明确的错误文案。
@@ -537,19 +555,24 @@ curl -s "${AUTH[@]}" 'localhost:8080/api/v1/markets/lookup?code=600519' | jq .
 
 | GET | 说明 |
 |---|---|
-| `/api/v1/weather?days=5` | `{ok,city,stamp,stale,current:{t,w},days:[{d,hi,lo,w,rain}]}` |
+| `/api/v1/weather?days=5` | `{ok,city,stamp,stale,current:{t,w},days:[{d,hi,lo,w,rain}]}`；按访问方公网 IP（或 `WEATHER_LAT`/`WEATHER_LON` 固定点）定位 |
+| `/api/v1/weather?city=杭州` | 按城市名经 Open-Meteo 地理编码查询，忽略请求方 IP |
+| `/api/v1/weather?query=杭州天气怎么样` | 从自然语言问句提取城市名后按名称查询；提取不到时回退到 IP 定位 |
 
 ```bash
 AUTH=(-H "Authorization: Bearer <device-token>" -H "X-Device-Id: reading-companion-001")
 curl -s "${AUTH[@]}" 'localhost:8080/api/v1/weather' | jq .
 # 模拟某个公网地址（定位南京/杭州等）
 curl -s "${AUTH[@]}" -H 'X-Forwarded-For: 223.5.5.5' 'localhost:8080/api/v1/weather' | jq .city
+# 指定城市（或 ?query=北京明天天气怎么样）
+curl -s "${AUTH[@]}" 'localhost:8080/api/v1/weather?city=%E5%8C%97%E4%BA%AC' | jq .city
 ```
 
 缓存按**解析后的城市**键控，不按 IP（同城多 IP 不会反复解析）：预报 6 小时
 （`WEATHER_TTL_S`）、地理结果 24 小时。上游失败时回退最近预报并标 `stale`，
-最长 24 小时（`WEATHER_STALE_S`）；地理全失败返回 502 `geo_failed`。
-固定点位可用 `WEATHER_LAT`/`WEATHER_LON` 跳过定位。
+最长 24 小时（`WEATHER_STALE_S`）；地理全失败返回 502 `geo_failed`，显式城市
+查不到返回 404 `city_not_found`。固定点位可用 `WEATHER_LAT`/`WEATHER_LON`
+跳过定位。聊天与语音里的天气问题同样复用此天气服务，由 relay 生成确定性回答。
 
 ## 朗读与发音 API（`WS /api/v1/tts`）
 

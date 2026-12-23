@@ -419,13 +419,18 @@ void WifiSelectionActivity::checkConnectionStatus() {
     // armed before this detour expire underneath the request.
     WIFI_IDLE.noteActivity();
 
-    // Sync RTC from NTP on the first successful WiFi connection only. The DS3231
-    // drifts ~2 ppm so one sync is enough; users can force a re-sync from
-    // Settings > Customise Status Bar > Sync clock now.
-    if (halClock.isAvailable() && !SETTINGS.clockHasBeenSynced) {
+    // Sync the clock from NTP on the first successful WiFi connection (or
+    // whenever the time source lost its time — C61 has no backup RTC, so its
+    // RAM-only system clock needs SNTP again after every boot/power loss, even
+    // though clockHasBeenSynced was persisted). RTCs drift ~2 ppm so one sync
+    // is enough there; users can force a re-sync from Settings > Customise
+    // Status Bar > Sync clock now.
+    if (halClock.hasTimeSource() && (!SETTINGS.clockHasBeenSynced || halClock.needsSync())) {
       if (halClock.syncFromNTP()) {
-        SETTINGS.clockHasBeenSynced = 1;
-        SETTINGS.saveToFile();
+        if (!SETTINGS.clockHasBeenSynced) {
+          SETTINGS.clockHasBeenSynced = 1;
+          SETTINGS.saveToFile();
+        }
       }
     }
 

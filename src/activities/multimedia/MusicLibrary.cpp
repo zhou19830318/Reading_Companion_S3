@@ -4,6 +4,7 @@
 #include <Logging.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cstring>
 #include <utility>
 
@@ -60,6 +61,55 @@ std::string stemOf(const std::string& path) {
   const std::string name = slash == std::string::npos ? path : path.substr(slash + 1);
   const size_t dot = name.find_last_of('.');
   return dot == std::string::npos ? name : name.substr(0, dot);
+}
+
+int findTrackIndex(const std::vector<std::string>& tracks, const std::string& query) {
+  auto normalize = [](const std::string& text) {
+    std::string out;
+    out.reserve(text.size());
+    for (size_t i = 0; i < text.size();) {
+      const unsigned char c = static_cast<unsigned char>(text[i]);
+      // Drop the possessive particle "的" (E7 9A 84), matching ActivityManager.
+      if (c == 0xE7 && i + 2 < text.size() && static_cast<unsigned char>(text[i + 1]) == 0x9A &&
+          static_cast<unsigned char>(text[i + 2]) == 0x84) {
+        i += 3;
+        continue;
+      }
+      if (c >= 0x80) {
+        out.push_back(static_cast<char>(c));
+      } else if (std::isalnum(c) != 0) {
+        out.push_back(static_cast<char>(std::tolower(c)));
+      }
+      ++i;
+    }
+    return out;
+  };
+  auto score = [](const std::string& q, const std::string& candidate) {
+    if (q.empty() || candidate.empty()) return 99;
+    if (candidate == q) return 0;
+    if (candidate.rfind(q, 0) == 0) return 1;
+    if (candidate.find(q) != std::string::npos) return 2;
+    if (q.find(candidate) != std::string::npos) return 3;
+    size_t qi = 0;
+    for (const char c : candidate) {
+      if (qi < q.size() && c == q[qi]) ++qi;
+    }
+    return qi == q.size() ? 4 : 99;
+  };
+  const std::string q = normalize(query);
+  if (q.empty()) return -1;
+  int bestIndex = -1;
+  int bestScore = 99;
+  for (size_t i = 0; i < tracks.size(); ++i) {
+    const std::string stem = normalize(stemOf(tracks[i]));
+    const int s = score(q, stem);
+    if (s < bestScore) {
+      bestScore = s;
+      bestIndex = static_cast<int>(i);
+      if (s == 0) break;
+    }
+  }
+  return bestIndex;
 }
 
 std::vector<MediaItem> buildPlaylist(const std::vector<std::string>& tracks) {

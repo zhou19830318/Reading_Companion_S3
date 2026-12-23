@@ -21,6 +21,11 @@ bool systemTimeValid();
 // report that. No-op when the clock is already valid.
 bool ensureSystemTime();
 
+// Force a fresh bounded (5 s) SNTP request even when the system clock already
+// looks valid. Used by the explicit "Sync clock now" action on boards whose
+// time source is the RAM-only SNTP system clock (C61).
+bool syncSystemTimeNow();
+
 // Set the system clock from a remote timestamp when it is still unset. The
 // relay TLS path runs ensureSystemTime(), but a caller that already has a
 // server timestamp can seed the clock here; without it every epoch-derived UI

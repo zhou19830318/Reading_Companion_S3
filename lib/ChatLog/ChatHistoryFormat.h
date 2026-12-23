@@ -35,7 +35,7 @@
 // Also lives here: the local-time helpers (day splitting, wall-clock stamping)
 // so the file name a turn is stored under and the "HH:MM" the panel shows for
 // it are computed by the same code. OnePage has no RTC and no reachable UTC-
-// offset picker (the status-bar entries are X3-gated on halClock.isAvailable()),
+// offset picker (the status-bar entries are gated on halClock.hasTimeSource()),
 // so callers pass the effective offset (settings.clockUtcOffsetQ).
 //
 // Pure C++ — no ESP-IDF, no Arduino — so test/chat_history compiles the same

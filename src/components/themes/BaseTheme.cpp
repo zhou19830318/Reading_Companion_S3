@@ -31,7 +31,7 @@ constexpr int bookmarkStatusIconTopCrop = 2;
 bool statusBarTextLaneVisible() {
   return SETTINGS.statusBarChapterPageCount || SETTINGS.statusBarBookProgressPercentage ||
          SETTINGS.statusBarTitle != CrossPointSettings::STATUS_BAR_TITLE::HIDE_TITLE || SETTINGS.statusBarBattery ||
-         (SETTINGS.statusBarClock && halClock.isAvailable());
+         (SETTINGS.statusBarClock && halClock.hasTimeSource());
 }
 
 void drawBookmarkStatusIcon(const GfxRenderer& renderer, const int x, const int y) {
@@ -1094,8 +1094,8 @@ void BaseTheme::drawStatusBar(GfxRenderer& renderer, const float bookProgress, c
     leftClusterWidth += batteryWidth;
   }
 
-  // Draw Clock (X3 only — DS3231 RTC)
-  if (SETTINGS.statusBarClock && halClock.isAvailable()) {
+  // Draw Clock (boards with an RTC or an SNTP-backed system clock)
+  if (SETTINGS.statusBarClock && halClock.hasTimeSource()) {
     char timeBuf[9];
     if (halClock.formatTime(timeBuf, sizeof(timeBuf), SETTINGS.clockUtcOffsetQ, SETTINGS.clockFormat == 1)) {
       int clockTextWidth = renderer.getTextWidth(SMALL_FONT_ID, timeBuf);

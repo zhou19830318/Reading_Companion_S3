@@ -24,7 +24,13 @@ struct NavigationRequest {
   uint32_t startedStateVersion = 0;
 };
 
-enum class MediaPlayStatus : uint8_t { Ok, NotAvailable, OutOfRange };
+enum class MediaPlayStatus : uint8_t { Ok, NotAvailable, OutOfRange, NotFound };
+
+enum class BookOpenStatus : uint8_t { Ok, NotFound, NotAvailable };
+
+struct BookOpenInfo {
+  char bookTitle[Limit::kTitle + 1] = {};
+};
 
 struct MediaPlayInfo {
   char trackTitle[Limit::kTitle + 1] = {};
@@ -148,6 +154,21 @@ class TwinHost {
     (void)index;
     (void)info;
     return MediaPlayStatus::NotAvailable;
+  }
+  // Resolves a title/artist/filename query against the local music library and
+  // queues playback the same way twinMediaPlay(index) does. Default hosts that
+  // only implement index playback reject named queries truthfully.
+  virtual MediaPlayStatus twinMediaPlayQuery(const char* query, MediaPlayInfo& info) {
+    (void)query;
+    (void)info;
+    return MediaPlayStatus::NotAvailable;
+  }
+  // Resolves a book title/filename query against recent books and local SD
+  // storage, and queues opening that book. Deferred under the Voice overlay.
+  virtual BookOpenStatus twinOpenBook(const char* query, BookOpenInfo& info) {
+    (void)query;
+    (void)info;
+    return BookOpenStatus::NotAvailable;
   }
   // Monotonic count of completed render frames.
   virtual uint32_t twinSettledFrames() const = 0;

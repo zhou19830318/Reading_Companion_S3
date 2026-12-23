@@ -10,7 +10,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from pydantic import Field, field_validator
+from pydantic import AliasChoices, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -179,6 +179,28 @@ class Settings(BaseSettings):
     weather_lat: str = Field("", alias="WEATHER_LAT")
     weather_lon: str = Field("", alias="WEATHER_LON")
     weather_city: str = Field("", alias="WEATHER_CITY")
+
+    # --- live retrieval (weather questions + optional web search) ----------
+    # Weather questions in chat/voice use Open-Meteo named-city geocoding and
+    # deterministic answers (no extra config). Web-search questions require an
+    # explicitly configured provider; when absent the relay answers honestly
+    # (missing_config) instead of letting the LLM guess.
+    web_search_provider: str = Field(
+        "",
+        validation_alias=AliasChoices("WEB_SEARCH_PROVIDER", "SEARCH_PROVIDER"),
+    )
+    web_search_api_key: str = Field(
+        "",
+        validation_alias=AliasChoices(
+            "WEB_SEARCH_API_KEY", "SEARCH_API_KEY", "TAVILY_API_KEY", "BRAVE_SEARCH_API_KEY"
+        ),
+    )
+    web_search_base_url: str = Field(
+        "",
+        validation_alias=AliasChoices("WEB_SEARCH_BASE_URL", "SEARCH_BASE_URL"),
+    )
+    web_search_timeout_s: float = Field(8.0, ge=1, le=20, alias="WEB_SEARCH_TIMEOUT_S")
+    web_search_max_results: int = Field(5, ge=1, le=10, alias="WEB_SEARCH_MAX_RESULTS")
 
     # --- text-to-speech (edge-tts) -----------------------------------------
     # The relay decodes edge-tts MP3 to 16 kHz mono PCM (tts.py); the device has
@@ -356,6 +378,23 @@ class Settings(BaseSettings):
             raise ValueError("DICT_SOURCE must be 'local' or 'llm'")
         return v
 
+    @field_validator("web_search_provider")
+    @classmethod
+    def _search_provider(cls, v: str) -> str:
+        value = (v or "").strip().lower()
+        return {
+            "none": "",
+            "disabled": "",
+            "off": "",
+            "searx": "searxng",
+            "serp": "serpapi",
+            "brave-search": "brave",
+            "brave_search": "brave",
+            "tavily-search": "tavily",
+            "bing-rss": "bing",
+            "bing_rss": "bing",
+        }.get(value, value)
+
     @field_validator("t2i_provider")
     @classmethod
     def _t2i_provider(cls, v: str) -> str:
@@ -476,6 +515,7 @@ class Settings(BaseSettings):
             "dict": dict_source.describe(self.dict_source, self.dict_data_dir),
             "t2i": self._t2i_ready(),
             "weather": "pinned" if self.weather_pin else "ip",
+            "search": self._search_ready(),
             "tts": self._tts_ready(),
             "region": self.dashscope_region,
         }
@@ -491,6 +531,23 @@ class Settings(BaseSettings):
         if self.llm_provider == "mock":
             return True
         return self.llm_provider == "dashscope" and bool(self.dashscope_api_key)
+
+    def _search_ready(self) -> str:
+        # Never expose the key or base URL: only readiness matters here.
+        provider = (self.web_search_provider or "").strip().lower()
+        if provider == "bing":
+            return "configured"
+        if provider in ("", "none", "disabled", "off"):
+            return "missing_config"
+        if provider in ("tavily", "brave", "serpapi", "serp"):
+            return "configured" if self.web_search_api_key.strip() else "missing_config"
+        if provider in ("searxng", "searx"):
+            return "configured" if self.web_search_base_url.strip() else "missing_config"
+        if provider == "custom":
+            return "configured" if self.web_search_base_url.strip() else "missing_config"
+        if provider == "bing":
+            return "configured"
+        return "missing_config"
 
     def _tts_ready(self) -> str:
         if not self.tts_enabled:

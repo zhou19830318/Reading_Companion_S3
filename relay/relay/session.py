@@ -20,6 +20,7 @@ from enum import Enum
 from typing import Awaitable, Callable
 
 from . import metrics, protocol
+from . import retrieval as retrieval_service
 from .config import Settings
 from .protocol import (
     AudioParams,
@@ -174,11 +175,16 @@ class VoiceSession:
         start: SessionStart,
         on_finish: Callable[["VoiceSession"], None],
         command_handler: Callable[[str, str], Awaitable[str | None]] | None = None,
+        *,
+        retrieval: retrieval_service.RetrievalService | None = None,
+        client_address: str = "",
     ) -> None:
         self.settings = settings
         self._send = send_json
         self._on_finish = on_finish
         self._command_handler = command_handler
+        self._retrieval = retrieval
+        self._client_address = client_address
         self.request_id = start.requestId
         self.device_id = start.deviceId
         self.mode = start.mode
@@ -449,6 +455,65 @@ class VoiceSession:
     async def _run_llm(self, meeting: bool = False) -> None:
         if not self._transition(SessionState.LLM_RUNNING):
             return
+        # Live retrieval runs before any LLM provider is created. Weather gets
+        # a deterministic answer; web search either grounds the model on real
+        # snippets or returns an honest failure without consulting the model.
+        retrieval_result = None
+        if not meeting and self._retrieval is not None:
+            try:
+                retrieval_result = await self._retrieval.run(
+                    self._transcript or "", address=self._client_address
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.exception(
+                    "voice retrieval failed", extra={"requestId": self.request_id}
+                )
+                retrieval_result = retrieval_service.RetrievalResult(
+                    "unknown",
+                    "unavailable",
+                    answer="暂时无法获取实时信息，请稍后再试。",
+                    query=self._transcript or "",
+                )
+            if retrieval_result.kind != "none":
+                log.info(
+                    "voice retrieval",
+                    extra={
+                        "requestId": self.request_id,
+                        "kind": retrieval_result.kind,
+                        "status": retrieval_result.status,
+                        "sources": len(retrieval_result.sources),
+                    },
+                )
+        if (
+            retrieval_result is not None
+            and retrieval_result.kind != "none"
+            and retrieval_result.answer is not None
+        ):
+            answer = retrieval_result.answer
+            self.marks.mark("t6")
+            self._send(protocol.llm_start(self.request_id, self.session_id))
+            self.marks.mark("t7")
+            self.seq += 1
+            self._send(protocol.llm_delta(self.request_id, self.session_id, answer, self.seq))
+            self.marks.mark("t8")
+            self.seq += 1
+            self._send(protocol.llm_final(self.request_id, self.session_id, answer, {}))
+            self._history.append({"role": "user", "content": self._transcript or ""})
+            self._history.append({"role": "assistant", "content": answer})
+            del self._history[: max(0, len(self._history) - MAX_HISTORY_TURNS * 2)]
+            await self._finish("success")
+            return
+        grounded_system = None
+        if (
+            retrieval_result is not None
+            and self._retrieval is not None
+            and retrieval_result.kind == "search"
+            and retrieval_result.status == "ok"
+        ):
+            grounded_system = self._retrieval.grounded_system_prompt(retrieval_result)
+
         provider: LlmProvider = make_llm_provider(self.settings)
         first_token = asyncio.Event()
         deltas: list[str] = []
@@ -475,6 +540,16 @@ class VoiceSession:
                         self.settings.meeting_summary_max_output_tokens,
                         on_delta,
                         system=MEETING_SYSTEM_PROMPT,
+                    )
+                )
+            elif grounded_system is not None:
+                stream_task = asyncio.create_task(
+                    provider.stream(
+                        self._transcript or "",
+                        self._history,
+                        self.settings.max_llm_output_tokens,
+                        on_delta,
+                        system=grounded_system,
                     )
                 )
             else:

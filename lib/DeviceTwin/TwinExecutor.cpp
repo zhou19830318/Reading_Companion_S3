@@ -19,6 +19,7 @@ const char* kErrBootMismatch = "BOOT_MISMATCH";
 const char* kErrCommandExpired = "COMMAND_EXPIRED";
 const char* kErrStaleState = "STALE_STATE";
 const char* kErrOutOfRange = "OUT_OF_RANGE";
+const char* kErrNotFound = "NOT_FOUND";
 const char* kErrNotAvailable = "NOT_AVAILABLE";
 const char* kErrDuplicateCommand = "DUPLICATE_COMMAND";
 const char* kErrCancelled = "CANCELLED";
@@ -30,6 +31,42 @@ bool isNavigation(Action a) { return a == Action::NextPage || a == Action::Previ
 
 bool isPriorityValid(const char* p) {
   return same(p, "low") || same(p, "normal") || same(p, "high") || same(p, "emergency");
+}
+
+bool validUtf8Query(const char* s) {
+  if (s == nullptr || s[0] == '\0') return false;
+  const auto isCont = [](unsigned char c) { return (c & 0xC0) == 0x80; };
+  bool hasContent = false;
+  const unsigned char* p = reinterpret_cast<const unsigned char*>(s);
+  while (*p != '\0') {
+    const unsigned char c = *p;
+    if (c < 0x80) {
+      if (c < 0x20 || c == 0x7F) return false;
+      if (c != ' ') hasContent = true;
+      ++p;
+    } else if (c >= 0xC2 && c <= 0xDF) {
+      if (p[1] == '\0' || !isCont(p[1])) return false;
+      hasContent = true;
+      p += 2;
+    } else if (c >= 0xE0 && c <= 0xEF) {
+      if (p[1] == '\0' || p[2] == '\0' || !isCont(p[1]) || !isCont(p[2])) return false;
+      if (c == 0xE0 && p[1] < 0xA0) return false;
+      if (c == 0xED && p[1] >= 0xA0) return false;
+      hasContent = true;
+      p += 3;
+    } else if (c >= 0xF0 && c <= 0xF4) {
+      if (p[1] == '\0' || p[2] == '\0' || p[3] == '\0' || !isCont(p[1]) || !isCont(p[2]) || !isCont(p[3])) {
+        return false;
+      }
+      if (c == 0xF0 && p[1] < 0x90) return false;
+      if (c == 0xF4 && p[1] >= 0x90) return false;
+      hasContent = true;
+      p += 4;
+    } else {
+      return false;
+    }
+  }
+  return hasContent;
 }
 
 bool validParamToken(const char* s) {
@@ -338,11 +375,13 @@ uint32_t TwinExecutor::signatureFor(const CommandRequestMsg& r) {
   mixParam(r.key);
   mixParam(r.value);
   mixParam(r.category);
+  mixParam(r.query);
   mixStr(r.targetValue);
   mixStr(r.itemValue);
   mixStr(r.keyValue);
   mixStr(r.valueString);
   mixStr(r.categoryValue);
+  mixStr(r.queryValue);
   mixByte(static_cast<uint8_t>(r.paramsOverflow));
   return h;
 }
@@ -602,7 +641,7 @@ bool TwinExecutor::validate(const CommandRequestMsg& request, int64_t nowMs, int
   const auto hasAnyParams = [&request, missing]() {
     return request.count.type != missing || request.page.type != missing || request.index.type != missing ||
            request.target.type != missing || request.item.type != missing || request.key.type != missing ||
-           request.value.type != missing || request.category.type != missing;
+           request.value.type != missing || request.category.type != missing || request.query.type != missing;
   };
   const auto parsePageCount = [&](int32_t& pageOut, uint32_t& countOut, int32_t maxCount) {
     pageOut = 1;
@@ -650,6 +689,11 @@ bool TwinExecutor::validate(const CommandRequestMsg& request, int64_t nowMs, int
         message = "unknown parameter index";
         return false;
       }
+      if (request.query.type != missing) {
+        code = kErrInvalidParams;
+        message = "unknown parameter query";
+        return false;
+      }
       if (hasExtraParams()) {
         code = kErrInvalidParams;
         message = "unknown parameter";
@@ -676,6 +720,11 @@ bool TwinExecutor::validate(const CommandRequestMsg& request, int64_t nowMs, int
         message = "unknown parameter index";
         return false;
       }
+      if (request.query.type != missing) {
+        code = kErrInvalidParams;
+        message = "unknown parameter query";
+        return false;
+      }
       if (hasExtraParams()) {
         code = kErrInvalidParams;
         message = "unknown parameter";
@@ -688,7 +737,7 @@ bool TwinExecutor::validate(const CommandRequestMsg& request, int64_t nowMs, int
       }
       job.page = static_cast<uint32_t>(request.page.intValue);
       break;
-    case Action::MediaPlay:
+    case Action::MediaPlay: {
       if (request.count.type != missing) {
         code = kErrInvalidParams;
         message = "unknown parameter count";
@@ -705,7 +754,25 @@ bool TwinExecutor::validate(const CommandRequestMsg& request, int64_t nowMs, int
         return false;
       }
       job.mediaIndex = 0;
-      if (request.index.type != missing) {
+      job.hasQuery = false;
+      job.query[0] = '\0';
+      const bool hasIndex = request.index.type != missing;
+      const bool hasQuery = request.query.type != missing;
+      if (hasIndex && hasQuery) {
+        code = kErrInvalidParams;
+        message = "provide exactly one of index or query";
+        return false;
+      }
+      if (hasQuery) {
+        if (request.query.type != ParamValue::Type::String || !validUtf8Query(request.queryValue)) {
+          code = kErrInvalidParams;
+          message = "query must be a non-empty UTF-8 string";
+          return false;
+        }
+        job.hasQuery = true;
+        copyUtf8(job.query, sizeof(job.query), request.queryValue);
+        job.mediaIndex = -1;
+      } else if (hasIndex) {
         if (!isStrictInt(request.index) || request.index.intValue < 0 || request.index.intValue > 127) {
           code = kErrInvalidParams;
           message = "index must be an integer between 0 and 127";
@@ -714,8 +781,25 @@ bool TwinExecutor::validate(const CommandRequestMsg& request, int64_t nowMs, int
         job.mediaIndex = static_cast<int32_t>(request.index.intValue);
       }
       break;
+    }
+    case Action::OpenBook: {
+      if (request.count.type != missing || request.page.type != missing || request.index.type != missing ||
+          hasExtraParams()) {
+        code = kErrInvalidParams;
+        message = "unknown parameter";
+        return false;
+      }
+      if (request.query.type != ParamValue::Type::String || !validUtf8Query(request.queryValue)) {
+        code = kErrInvalidParams;
+        message = "query must be a non-empty UTF-8 string";
+        return false;
+      }
+      job.hasQuery = true;
+      copyUtf8(job.query, sizeof(job.query), request.queryValue);
+      break;
+    }
     case Action::UiList: {
-      if (request.index.type != missing || hasExtraParams()) {
+      if (request.index.type != missing || request.query.type != missing || hasExtraParams()) {
         code = kErrInvalidParams;
         message = "unknown parameter";
         return false;
@@ -730,7 +814,7 @@ bool TwinExecutor::validate(const CommandRequestMsg& request, int64_t nowMs, int
     case Action::UiOpen:
       if (request.count.type != missing || request.page.type != missing || request.index.type != missing ||
           request.item.type != missing || request.key.type != missing || request.value.type != missing ||
-          request.category.type != missing) {
+          request.category.type != missing || request.query.type != missing) {
         code = kErrInvalidParams;
         message = "unknown parameter";
         return false;
@@ -744,7 +828,8 @@ bool TwinExecutor::validate(const CommandRequestMsg& request, int64_t nowMs, int
       break;
     case Action::UiSelect: {
       if (request.count.type != missing || request.page.type != missing || request.target.type != missing ||
-          request.key.type != missing || request.value.type != missing || request.category.type != missing) {
+          request.key.type != missing || request.value.type != missing || request.category.type != missing ||
+          request.query.type != missing) {
         code = kErrInvalidParams;
         message = "unknown parameter";
         return false;
@@ -789,7 +874,7 @@ bool TwinExecutor::validate(const CommandRequestMsg& request, int64_t nowMs, int
       break;
     case Action::SettingsList: {
       if (request.index.type != missing || request.target.type != missing || request.item.type != missing ||
-          request.key.type != missing || request.value.type != missing) {
+          request.key.type != missing || request.value.type != missing || request.query.type != missing) {
         code = kErrInvalidParams;
         message = "unknown parameter";
         return false;
@@ -813,7 +898,7 @@ bool TwinExecutor::validate(const CommandRequestMsg& request, int64_t nowMs, int
     case Action::SettingsGet:
       if (request.count.type != missing || request.page.type != missing || request.index.type != missing ||
           request.target.type != missing || request.item.type != missing || request.value.type != missing ||
-          request.category.type != missing) {
+          request.category.type != missing || request.query.type != missing) {
         code = kErrInvalidParams;
         message = "unknown parameter";
         return false;
@@ -827,7 +912,8 @@ bool TwinExecutor::validate(const CommandRequestMsg& request, int64_t nowMs, int
       break;
     case Action::SettingsSet:
       if (request.count.type != missing || request.page.type != missing || request.index.type != missing ||
-          request.target.type != missing || request.item.type != missing || request.category.type != missing) {
+          request.target.type != missing || request.item.type != missing || request.category.type != missing ||
+          request.query.type != missing) {
         code = kErrInvalidParams;
         message = "unknown parameter";
         return false;
@@ -870,7 +956,8 @@ bool TwinExecutor::validate(const CommandRequestMsg& request, int64_t nowMs, int
   // overlay's state is still settling, so it skips the exact-version gate.
   const bool versionFree = job.action == Action::TtsStop || job.action == Action::MediaPlay ||
                            job.action == Action::OpenCalendar || job.action == Action::GoHome ||
-                           job.action == Action::OpenApp || job.action == Action::ReaderMenu ||
+                           job.action == Action::OpenBook || job.action == Action::OpenApp ||
+                           job.action == Action::ReaderMenu ||
                            job.action == Action::UiList || job.action == Action::UiOpen ||
                            job.action == Action::UiSelect || job.action == Action::UiBack ||
                            job.action == Action::SettingsList || job.action == Action::SettingsGet ||
@@ -1040,6 +1127,43 @@ void TwinExecutor::submit(const CommandRequestMsg& request, int64_t receivedAtMs
     return;
   }
 
+  if (job.action == Action::OpenBook) {
+    preemptAll("navigation_override", nowMs, state, host);
+    job.acceptedStateVersion = state.version();
+    CacheEntry* ce = allocCache(job.commandId);
+    if (ce != nullptr) {
+      *ce = CacheEntry{};
+      ce->valid = true;
+      ce->phase = CachePhase::Active;
+      ce->signature = signature;
+      copyAscii(ce->commandId, sizeof(ce->commandId), job.commandId);
+      copyAscii(ce->taskId, sizeof(ce->taskId), job.taskId);
+      ce->acceptedVersion = state.version();
+    }
+    sendAccepted(job, state.version());
+    BookOpenInfo info{};
+    const BookOpenStatus status = host.twinOpenBook(job.query, info);
+    CommandResultSummary summary{};
+    summary.hasQuery = true;
+    copyUtf8(summary.query, sizeof(summary.query), job.query);
+    if (info.bookTitle[0] != '\0') {
+      summary.hasBookTitle = true;
+      copyUtf8(summary.bookTitle, sizeof(summary.bookTitle), info.bookTitle);
+    }
+    if (status == BookOpenStatus::Ok) {
+      hostTouched_ = true;
+      updateCacheTerminal(job, "succeeded", "", "", state.version(), state.version(), &summary);
+      sendResult(job.commandId, job.taskId, "succeeded", state.version(), state.version(), summary, "", "");
+      return;
+    }
+    const bool notFound = status == BookOpenStatus::NotFound;
+    const char* errCode = notFound ? kErrNotFound : kErrNotAvailable;
+    const char* errMsg = notFound ? "no matching local book" : "device cannot open that book now";
+    updateCacheTerminal(job, "failed", errCode, errMsg, state.version(), state.version(), &summary);
+    sendResult(job.commandId, job.taskId, "failed", state.version(), state.version(), summary, errCode, errMsg);
+    return;
+  }
+
   if (job.action == Action::MediaPlay) {
     preemptAll("navigation_override", nowMs, state, host);
     job.acceptedStateVersion = state.version();
@@ -1056,9 +1180,14 @@ void TwinExecutor::submit(const CommandRequestMsg& request, int64_t receivedAtMs
     sendAccepted(job, state.version());
 
     MediaPlayInfo info{};
-    info.trackIndex = job.mediaIndex;
-    const MediaPlayStatus status = host.twinMediaPlay(job.mediaIndex, info);
+    info.trackIndex = job.hasQuery ? -1 : job.mediaIndex;
+    const MediaPlayStatus status = job.hasQuery ? host.twinMediaPlayQuery(job.query, info)
+                                                : host.twinMediaPlay(job.mediaIndex, info);
     CommandResultSummary summary{};
+    if (job.hasQuery) {
+      summary.hasQuery = true;
+      copyUtf8(summary.query, sizeof(summary.query), job.query);
+    }
     if (info.trackTitle[0] != '\0') {
       summary.hasTrackTitle = true;
       copyUtf8(summary.trackTitle, sizeof(summary.trackTitle), info.trackTitle);
@@ -1077,14 +1206,19 @@ void TwinExecutor::submit(const CommandRequestMsg& request, int64_t receivedAtMs
       sendResult(job.commandId, job.taskId, "succeeded", state.version(), state.version(), summary, "", "");
       return;
     }
-    if (!summary.hasTrackIndex) {
+    if (!summary.hasTrackIndex && job.mediaIndex >= 0) {
       summary.hasTrackIndex = true;
       summary.trackIndex = job.mediaIndex;
     }
-    const char* errCode = status == MediaPlayStatus::OutOfRange ? kErrOutOfRange : kErrNotAvailable;
-    const char* errMsg =
-        status == MediaPlayStatus::OutOfRange ? "requested track index is outside the music library"
-                                              : "no playable music is available";
+    const char* errCode = kErrNotAvailable;
+    const char* errMsg = "no playable music is available";
+    if (status == MediaPlayStatus::OutOfRange) {
+      errCode = kErrOutOfRange;
+      errMsg = "requested track index is outside the music library";
+    } else if (status == MediaPlayStatus::NotFound) {
+      errCode = kErrNotFound;
+      errMsg = "no matching track in the music library";
+    }
     updateCacheTerminal(job, "failed", errCode, errMsg, state.version(), state.version(), &summary);
     sendResult(job.commandId, job.taskId, "failed", state.version(), state.version(), summary, errCode, errMsg);
     return;

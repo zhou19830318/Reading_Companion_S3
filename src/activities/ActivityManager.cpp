@@ -2,18 +2,22 @@
 
 #include <BoardFeatures.h>
 #include <FontCacheManager.h>
+#include <FsHelpers.h>
 #include <HalPowerManager.h>
+#include <HalStorage.h>
 #include <Logging.h>
 #include <Memory.h>
 #include <WiFi.h>
 #include <esp_task_wdt.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <cstring>
 
 #include "OpdsServerStore.h"
 #include "PreIndexer.h"
+#include "RecentBooksStore.h"
 #include "ai/AiHubActivity.h"
 #include "ai/MeetingActivity.h"
 #include "boot_sleep/BootActivity.h"
@@ -237,7 +241,7 @@ void ActivityManager::loop() {
     } else if (std::strcmp(pending.action, "ui.back") == 0) {
       ok = applyUiBackNow() == DeviceTwin::UiActionStatus::Ok;
     } else {
-      ok = applyTwinOpenAction(pending.action, pending.mediaIndex);
+      ok = applyTwinOpenAction(pending.action, pending.mediaIndex, pending.query, pending.path);
     }
     if (!ok) {
       LOG_ERR("TWIN", "deferred action unavailable: %s", pending.action);
@@ -721,13 +725,155 @@ bool ActivityManager::twinOpenCalendar() { return twinOpenAction("app.open_calen
 
 bool ActivityManager::twinGoHome() { return twinOpenAction("app.go_home"); }
 
-bool ActivityManager::enqueueTwinAction(const char* action, int32_t mediaIndex) {
+namespace {
+std::string normalizeTwinMatchText(const std::string& text) {
+  std::string out;
+  out.reserve(text.size());
+  for (size_t i = 0; i < text.size();) {
+    const unsigned char c = static_cast<unsigned char>(text[i]);
+    // Drop the common possessive particle "的" (E7 9A 84) so "周杰伦的晴天"
+    // matches "周杰伦 - 晴天" after punctuation is removed.
+    if (c == 0xE7 && i + 2 < text.size() && static_cast<unsigned char>(text[i + 1]) == 0x9A &&
+        static_cast<unsigned char>(text[i + 2]) == 0x84) {
+      i += 3;
+      continue;
+    }
+    if (c >= 0x80) {
+      out.push_back(static_cast<char>(c));
+    } else if (std::isalnum(c) != 0) {
+      out.push_back(static_cast<char>(std::tolower(c)));
+    }
+    ++i;
+  }
+  return out;
+}
+
+int twinFuzzyScore(const std::string& query, const std::string& candidate) {
+  if (query.empty() || candidate.empty()) return 99;
+  if (candidate == query) return 0;
+  if (candidate.rfind(query, 0) == 0) return 1;
+  if (candidate.find(query) != std::string::npos) return 2;
+  if (query.find(candidate) != std::string::npos) return 3;
+  size_t qi = 0;
+  for (const char c : candidate) {
+    if (qi < query.size() && c == query[qi]) ++qi;
+  }
+  return qi == query.size() ? 4 : 99;
+}
+
+std::string baseNameOfPath(const std::string& path) {
+  const size_t slash = path.find_last_of('/');
+  return slash == std::string::npos ? path : path.substr(slash + 1);
+}
+
+std::string stemOfPath(const std::string& path) {
+  const std::string name = baseNameOfPath(path);
+  const size_t dot = name.find_last_of('.');
+  return dot == std::string::npos ? name : name.substr(0, dot);
+}
+
+bool hasBookFileExtension(const std::string& path) {
+  return FsHelpers::hasEpubExtension(path) || FsHelpers::hasXtcExtension(path) || FsHelpers::hasTxtExtension(path) ||
+         FsHelpers::hasMarkdownExtension(path);
+}
+
+struct ResolvedBook {
+  std::string path;
+  std::string title;
+};
+
+bool resolveLocalBook(const char* query, ResolvedBook& out) {
+  out = ResolvedBook{};
+  if (query == nullptr || query[0] == '\0') return false;
+  const std::string q = normalizeTwinMatchText(query);
+  if (q.empty()) return false;
+
+  // Recent books carry parsed metadata titles, so prefer them (most-recent
+  // first) before falling back to scanning the SD card.
+  int bestScore = 99;
+  for (const RecentBook& book : RECENT_BOOKS.getBooks()) {
+    if (book.path.empty()) continue;
+    int score = 99;
+    if (!book.title.empty()) score = std::min(score, twinFuzzyScore(q, normalizeTwinMatchText(book.title)));
+    score = std::min(score, twinFuzzyScore(q, normalizeTwinMatchText(stemOfPath(book.path))));
+    score = std::min(score, twinFuzzyScore(q, normalizeTwinMatchText(baseNameOfPath(book.path))));
+    if (score < bestScore) {
+      bestScore = score;
+      out.path = book.path;
+      out.title = book.title.empty() ? stemOfPath(book.path) : book.title;
+      if (score == 0) break;
+    }
+  }
+  if (bestScore < 99) return true;
+
+  // Bounded breadth-first SD scan for local books not in the recent list.
+  struct ScanDir {
+    std::string path;
+    int depth = 0;
+  };
+  std::vector<ScanDir> dirs;
+  dirs.push_back({"/", 0});
+  std::string bestPath;
+  size_t scanned = 0;
+  constexpr size_t kMaxScannedFiles = 600;
+  constexpr size_t kMaxScanDirs = 64;
+  constexpr int kMaxScanDepth = 4;
+  while (!dirs.empty() && scanned < kMaxScannedFiles) {
+    ScanDir current = dirs.back();
+    dirs.pop_back();
+    auto dir = Storage.open(current.path.c_str());
+    if (!dir || !dir.isDirectory()) continue;
+    dir.rewindDirectory();
+    char name[128];
+    while (scanned < kMaxScannedFiles) {
+      auto entry = dir.openNextFile();
+      if (!entry) break;
+      const size_t nameLen = entry.getName(name, sizeof(name));
+      if (nameLen == 0 || name[0] == '.') continue;
+      std::string child = current.path;
+      if (child.empty() || child.back() != '/') child += '/';
+      child += name;
+      if (entry.isDirectory()) {
+        if (current.depth < kMaxScanDepth && dirs.size() < kMaxScanDirs) {
+          dirs.push_back({std::move(child), current.depth + 1});
+        }
+        continue;
+      }
+      ++scanned;
+      if (!hasBookFileExtension(child)) continue;
+      const int score =
+          std::min(twinFuzzyScore(q, normalizeTwinMatchText(stemOfPath(child))),
+                   twinFuzzyScore(q, normalizeTwinMatchText(baseNameOfPath(child))));
+      if (score < bestScore) {
+        bestScore = score;
+        bestPath = child;
+        if (score == 0) break;
+      }
+    }
+    dir.close();
+    if (bestScore == 0) break;
+  }
+  if (bestScore >= 99) return false;
+  out.path = bestPath;
+  out.title = stemOfPath(bestPath);
+  if (FsHelpers::hasEpubExtension(bestPath) || FsHelpers::hasXtcExtension(bestPath)) {
+    const RecentBook meta = RECENT_BOOKS.getDataFromBook(bestPath);
+    if (!meta.title.empty()) out.title = meta.title;
+  }
+  return true;
+}
+}  // namespace
+
+bool ActivityManager::enqueueTwinAction(const char* action, int32_t mediaIndex, const char* query,
+                                        const char* path) {
   if (action == nullptr || action[0] == '\0') return false;
   if (pendingTwinActionCount >= kMaxPendingTwinActions) return false;
   PendingTwinAction& slot = pendingTwinActions[pendingTwinActionCount++];
   slot = PendingTwinAction{};
   std::snprintf(slot.action, sizeof(slot.action), "%s", action);
   slot.mediaIndex = mediaIndex;
+  DeviceTwin::copyUtf8(slot.query, sizeof(slot.query), query != nullptr ? query : "");
+  DeviceTwin::copyUtf8(slot.path, sizeof(slot.path), path != nullptr ? path : "");
   return true;
 }
 
@@ -784,7 +930,60 @@ DeviceTwin::MediaPlayStatus ActivityManager::twinMediaPlay(int index, DeviceTwin
 #endif
 }
 
-bool ActivityManager::applyTwinOpenAction(const char* action, int32_t mediaIndex) {
+DeviceTwin::MediaPlayStatus ActivityManager::twinMediaPlayQuery(const char* query,
+                                                                DeviceTwin::MediaPlayInfo& info) {
+  info = DeviceTwin::MediaPlayInfo{};
+  info.trackIndex = -1;
+#if defined(ONEPAGE_S3)
+  if (query == nullptr || query[0] == '\0') return DeviceTwin::MediaPlayStatus::NotFound;
+  std::vector<std::string> tracks;
+  MusicLibrary::loadTracks(tracks);
+  info.hasTrackCount = true;
+  info.trackCount = static_cast<int32_t>(tracks.size());
+  if (tracks.empty()) return DeviceTwin::MediaPlayStatus::NotAvailable;
+  const int index = MusicLibrary::findTrackIndex(tracks, query);
+  if (index < 0) return DeviceTwin::MediaPlayStatus::NotFound;
+  info.trackIndex = index;
+  DeviceTwin::copyUtf8(info.trackTitle, sizeof(info.trackTitle), MusicLibrary::stemOf(tracks[index]).c_str());
+  if (currentActivity != nullptr && currentActivity->name == "Voice") {
+    if (!enqueueTwinAction("media.play", index)) return DeviceTwin::MediaPlayStatus::NotAvailable;
+  } else {
+    if (!goToMultimedia(index)) return DeviceTwin::MediaPlayStatus::NotAvailable;
+  }
+  return DeviceTwin::MediaPlayStatus::Ok;
+#else
+  (void)query;
+  return DeviceTwin::MediaPlayStatus::NotAvailable;
+#endif
+}
+
+DeviceTwin::BookOpenStatus ActivityManager::twinOpenBook(const char* query, DeviceTwin::BookOpenInfo& info) {
+  info = DeviceTwin::BookOpenInfo{};
+  ResolvedBook resolved;
+  if (!resolveLocalBook(query, resolved)) return DeviceTwin::BookOpenStatus::NotFound;
+  DeviceTwin::copyUtf8(info.bookTitle, sizeof(info.bookTitle), resolved.title.c_str());
+  if (currentActivity != nullptr && currentActivity->name == "Voice") {
+    if (!enqueueTwinAction("app.open_book", 0, query, resolved.path.c_str())) {
+      return DeviceTwin::BookOpenStatus::NotAvailable;
+    }
+  } else {
+    goToReader(resolved.path);
+  }
+  return DeviceTwin::BookOpenStatus::Ok;
+}
+
+bool ActivityManager::applyTwinOpenAction(const char* action, int32_t mediaIndex, const char* query,
+                                          const char* path) {
+  if (std::strcmp(action, "app.open_book") == 0) {
+    if (path != nullptr && path[0] != '\0') {
+      goToReader(path);
+      return true;
+    }
+    ResolvedBook resolved;
+    if (!resolveLocalBook(query, resolved)) return false;
+    goToReader(resolved.path);
+    return true;
+  }
   if (std::strcmp(action, "app.open_calendar") == 0) return goToCalendar();
   if (std::strcmp(action, "app.go_home") == 0) {
     goHome();

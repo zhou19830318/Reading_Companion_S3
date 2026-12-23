@@ -43,7 +43,7 @@
 #include "CrossPointState.h"
 #include "HardwareSelfTest.h"
 #include "wakeword/WakeWordDetector.h"
-#if defined(ONEPAGE_C61) && defined(CONFIG_BT_ENABLED)
+#if defined(ONEPAGE_C61)
 #include "bluetooth/BleHidHost.h"
 #endif
 #include "KOReaderCredentialStore.h"
@@ -395,7 +395,7 @@ void enterDeepSleep(bool fromTimeout = false) {
     WiFi.mode(WIFI_OFF);
   }
 
-#if defined(ONEPAGE_C61) && defined(CONFIG_BT_ENABLED)
+#if defined(ONEPAGE_C61)
   // Tear down BLE before sleep so the BT power domain is released (and the
   // controller isn't left running against a cut power rail on wake).
   if (BLE_HID_HOST.isStarted()) {
@@ -621,9 +621,9 @@ void setup() {
   // GPIO0 strap) hangs into a CPU_LOCKUP.
   TILT.begin();
 #endif
-#if BOARD_HAS_RTC
-  // X3 DS3231 or OnePage V3.1 PCF8563.
+  // Physical RTC on X3/S3, or the SNTP-backed system clock on C61 (no RTC).
   halClock.begin();
+#if BOARD_HAS_RTC
   // time() starts at 0 on every boot. Reading history and chat stamps read it
   // directly, so seed it from the RTC (kept in UTC) instead of waiting for NTP.
   halClock.seedSystemTimeFromRTC();
@@ -688,7 +688,7 @@ void setup() {
   APP_STATE.loadFromFile();
   RECENT_BOOKS.loadFromFile();
   I18N.setLanguage(static_cast<Language>(SETTINGS.language));
-#if defined(ONEPAGE_C61) && defined(CONFIG_BT_ENABLED)
+#if defined(ONEPAGE_C61)
   // BLE page-turner: only start at boot if the user's on/off switch is ON. Load
   // the bound device + learned patterns so it reconnects to the paired remote.
   if (SETTINGS.blePageTurnerOn) {
@@ -914,7 +914,7 @@ void loop() {
   static unsigned long lastMemPrint = 0;
 
   gpio.update();
-#if defined(ONEPAGE_C61) && defined(CONFIG_BT_ENABLED)
+#if defined(ONEPAGE_C61)
   // Feed BLE page-turner key events into the input pipeline as synthetic side-
   // button presses, right after the per-frame gpio.update() and before any
   // activity->loop() reads wasPressed(). Forward -> BTN_DOWN, back -> BTN_UP:
@@ -1809,6 +1809,27 @@ void loop() {
   // 160 MHz + ~38 KB residency a finished lookup left behind.
   WIFI_IDLE.poll();
 
+  // Boards without a backup RTC (C61) lose wall-clock time on every boot/power
+  // loss. Once the saved network comes up, seed the system clock once per
+  // connection so the status-bar clock and calendar become valid immediately,
+  // without waiting for a network feature to trigger SNTP on first use.
+  {
+    static bool clockSyncAttempted = false;
+    const bool wifiUp = WiFi.status() == WL_CONNECTED;
+    if (!wifiUp) {
+      clockSyncAttempted = false;
+    } else if (!clockSyncAttempted && halClock.hasTimeSource() && halClock.needsSync()) {
+      clockSyncAttempted = true;
+      LOG_INF("CLK", "Wi-Fi up; syncing clock via SNTP");
+      if (halClock.syncFromNTP()) {
+        if (!SETTINGS.clockHasBeenSynced) {
+          SETTINGS.clockHasBeenSynced = 1;
+          SETTINGS.saveToFile();
+        }
+      }
+    }
+  }
+
   const unsigned long sleepTimeoutMs = SETTINGS.getSleepTimeoutMs();
   // A running focus countdown must not be preempted by the idle sleep timer:
   // the panel would go dark and the alert would never be seen. The power
@@ -1837,23 +1858,35 @@ void loop() {
   // allowVoiceWake() false, and the screenshot combo (Power+Down) is handled
   // earlier, so those gestures keep their meaning.
   bool powerVoiceTriggered = false;
+#if defined(ONEPAGE_S3) || defined(ONEPAGE_C61)
 #if defined(ONEPAGE_S3)
-  if (wakeWordEnabled && gpio.wasReleased(HalGPIO::BTN_POWER) && !activityManager.preventAutoUpdate() &&
+  // On S3 the short power press is armed alongside the local wake word.
+  const bool powerVoiceArmed = wakeWordEnabled;
+#else
+  // C61 has no local wake word (ESP-SR prebuilt libraries are S3-only), so the
+  // power-key short press is the microphone voice entry point.
+  const bool powerVoiceArmed = true;
+#endif
+  if (powerVoiceArmed && gpio.wasReleased(HalGPIO::BTN_POWER) && !activityManager.preventAutoUpdate() &&
       activityManager.allowVoiceWake() &&
       !(activityManager.isTopReaderActivity() && SETTINGS.shortPwrBtn == CrossPointSettings::SHORT_PWRBTN::FOOTNOTES) &&
       gpio.getPowerButtonHeldTime() < SETTINGS.getPowerButtonDuration()) {
+#if defined(ONEPAGE_S3)
     WakeWordDetector::getInstance().suspend();
+#endif
     if (activityManager.triggerWakeVoice()) {
       powerVoiceTriggered = true;
       LOG_INF("WAKE", "power key short press; opening voice capture");
     }
   }
+#if defined(ONEPAGE_S3)
   if (wakeWordEnabled && gpio.wasReleased(HalGPIO::BTN_POWER) && !powerVoiceTriggered) {
     LOG_INF("WAKE", "power release ignored: prevent=%d allow=%d topReader=%d shortPwr=%u held=%lu dur=%lu",
             activityManager.preventAutoUpdate() ? 1 : 0, activityManager.allowVoiceWake() ? 1 : 0,
             activityManager.isTopReaderActivity() ? 1 : 0, static_cast<unsigned>(SETTINGS.shortPwrBtn),
             gpio.getPowerButtonHeldTime(), SETTINGS.getPowerButtonDuration());
   }
+#endif
 #endif
 
   // Refresh screen when power button is short-pressed with FORCE_REFRESH setting.

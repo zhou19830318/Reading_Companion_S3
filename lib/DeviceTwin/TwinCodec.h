@@ -17,6 +17,8 @@ enum class Action : uint8_t {
   MediaPlay,
   OpenCalendar,
   GoHome,
+  // Open a local book by title/filename query (app.open_book).
+  OpenBook,
   // Generic app-screen open (app.open_*): the exact screen is carried by the
   // raw action string and validated with isSupportedOpenAction().
   OpenApp,
@@ -71,11 +73,13 @@ struct CommandRequestMsg {
   ParamValue key{};
   ParamValue value{};
   ParamValue category{};
+  ParamValue query{};
   char targetValue[Limit::kUiTarget + 1] = {};
   char itemValue[Limit::kUiItem + 1] = {};
   char keyValue[Limit::kSettingKey + 1] = {};
   char valueString[Limit::kSettingValue + 1] = {};
   char categoryValue[Limit::kSettingCategory + 1] = {};
+  char queryValue[Limit::kQuery + 1] = {};
 
   bool hasUnknownField = false;
 };
@@ -114,6 +118,10 @@ struct CommandResultSummary {
   int64_t trackIndex = -1;
   bool hasTrackCount = false;
   int64_t trackCount = 0;
+  bool hasBookTitle = false;
+  char bookTitle[Limit::kTitle + 1] = {};
+  bool hasQuery = false;
+  char query[Limit::kQuery + 1] = {};
   // Pre-serialized JSON object members (no surrounding braces) for UI/settings
   // command results. buildCommandResult appends these fields inside "result".
   bool hasCustomResult = false;

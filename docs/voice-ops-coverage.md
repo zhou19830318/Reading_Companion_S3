@@ -1,16 +1,21 @@
 # Voice-controlled e-book and device operations
 
-Status: implemented and verified on the real device (firmware flashed
-2026-12-21), relay tests green (567 passed), firmware `DeviceTwinTest`
-green (25/25), `onepage_s3` firmware builds successfully.
+Status: implemented and verified on the real device (firmware 1.17.0 flashed
+2026-12-23), relay tests green (676 passed), firmware `DeviceTwinTest`
+green (29/29), `onepage_s3` firmware builds and flashes successfully.
 Real-device verification on 2026-12-19 covered the original reader/Home/navigation
 matrix acoustically. The 2026-12-21 changes (real UI labels, `app.open_ai`,
 `media.play`, UI/settings twin control `ui.*`/`settings.*`, the deferred-action
 FIFO and the emoji-tolerant fast path) were flashed and verified via HTTP
 `/voice` and the full serial PCM -> local ASR -> relay -> twin -> TTS chain.
 The 2026-12-21 UI/settings increment was deployed as relay release
-`20261221-140822`. The 2026-12-21 intent-router increment is deployed as
+`20261221-140822`. The 2026-12-21 intent-router increment was deployed as
 release `20261221-151501`.
+The 2026-12-23 increment (expanded menu/ASR aliases, goal-level song/book
+queries, server-side live weather/web-search retrieval) is deployed as relay
+release `20261223-102442` with `WEB_SEARCH_PROVIDER=bing`; the matching
+firmware was flashed and verified on the real device on 2026-12-23 (local
+worktree remains uncommitted).
 
 This file tracks the voice-controlled operations, the verified reply and the
 device activity each one opens, and the known gaps found while testing.
@@ -20,7 +25,11 @@ Related: `docs/OnePage_Voice_Agent_Digital_Twin_Requirements_v2.md` and
 
 ## How a phrase reaches a screen
 
-1. ASR text goes to `POST /api/v1/twin/<device>/voice`.
+1. ASR text from a voice session (`WS /api/v1/voice/stream`) or the HTTP debug
+   endpoint `POST /api/v1/twin/<device>/voice` runs through
+   `TwinService.handle_voice_transcript` -> `voice_commands.parse_voice_plan`.
+   Non-command chat in `VoiceSession`/`/api/v1/chat` first runs server-side live
+   retrieval (weather / web search, see below) before any LLM provider is created.
 2. `relay/relay/voice_commands.py` matches the text (ignoring case, spaces,
    punctuation and symbols, including the emoji local SenseVoice appends to
    some Chinese transcripts via `_PUNCT_RE = [\W_]+`) to one of the phrase
@@ -29,9 +38,9 @@ Related: `docs/OnePage_Voice_Agent_Digital_Twin_Requirements_v2.md` and
    `_TOGGLE_COMMANDS`, `_SETTING_GET_COMMANDS`, relative-adjust tables and
    regexes for numeric/toggle/value settings) and the read-page commands.
    ASR homophones are in the same tables (for example `脚柱` ->
-   `reader.open_footnotes`, `飞歌传输` -> `app.open_pigeon`). Chinese numerals
-   (`第四页`) and a leading `先` in compound requests are accepted when the rest
-   is a complete command.
+   `reader.open_footnotes`, `飞歌传输` -> `app.open_pigeon`, `生子词` ->
+   `app.open_review`). Chinese numerals (`第四页`) and a leading `先` in
+   compound requests are accepted when the rest is a complete command.
 3. Before matching, polite prefixes (`请`/`帮我`/`麻烦`/`给我`/`能不能`...),
    trailing particles (`吧`/`呀`/`啊`...), a leading `先`, and an inserted
    `一下` are tried as bounded variants; the exact phrase always wins first
@@ -60,8 +69,11 @@ Related: `docs/OnePage_Voice_Agent_Digital_Twin_Requirements_v2.md` and
 4. `relay/relay/tool_registry.py` must list the action as a tool, or the reply is
    "not available". Reader actions also require the device to report a reader
    screen; `reader.open_sync` additionally requires stored KOReader credentials
-   on the device. `media.play` accepts only an optional 0-based `index`
-   (default `0`, range `0..127`). `ui.*`/`settings.*` do not require a fresh
+   on the device. `media.play` accepts exactly one of an optional 0-based
+   `index` (default `0`, range `0..127`) or a non-empty `query` string naming
+   a title/artist/filename fragment; `app.open_book` requires a non-empty
+   `query` string. Queries are trimmed, at most 80 characters and 255 UTF-8
+   bytes, with no control characters. `ui.*`/`settings.*` do not require a fresh
    reader state: `ui.list`/`ui.open`/`ui.select`/`ui.back` validate ids,
    targets, item-or-index selection and page sizes (1..8); `settings.list`
    filters by known category; `settings.get`/`settings.set` restrict keys to
@@ -74,9 +86,14 @@ Related: `docs/OnePage_Voice_Agent_Digital_Twin_Requirements_v2.md` and
 5. `lib/DeviceTwin/TwinCodec.cpp` parses the action, `TwinExecutor.cpp`
    validates and runs it. Success replies are built only from the device's
    `command.result` and projected state, never from the transcript or model.
-   For `media.play` the device prechecks `/music` and returns `track_title`,
+   For `media.play` the device prechecks `/music` and, for a `query`, matches
+   it against the sorted `/music` filename stems before returning `track_title`,
    `track_index`, `track_count`, then opens `MultimediaActivity` with the
-   matching `autoPlayTrack` after the Voice overlay closes.
+   matching `autoPlayTrack` after the Voice overlay closes. For `app.open_book`
+   the device resolves the query against recent-book metadata and then a
+   bounded SD-card scan, returns the resolved `book_title`/`query`, and opens
+   the reader (or defers that open until the Voice overlay closes). A missing
+   target is a protocol `NOT_FOUND` result, not a fabricated success.
 6. For a multi-step plan the relay waits for the projection to catch up between
    steps. The device sends `command.result` before the matching `state.delta`
    in the same poll, so without this wait the next step would use a stale
@@ -86,8 +103,8 @@ Related: `docs/OnePage_Voice_Agent_Digital_Twin_Requirements_v2.md` and
 7. A request that arrives while the Voice screen is on top is deferred until
    the Voice screen and its spoken reply have closed; twin state and navigation
    while the overlay is open refer to the activity underneath it. Deferred
-   actions sit in a 4-slot FIFO (`PendingTwinAction` with action +
-   `mediaIndex`); once Voice is gone, no activity transition is pending, and
+   actions sit in a 4-slot FIFO (`PendingTwinAction` with action,
+   `mediaIndex`, `query` and resolved `path`); once Voice is gone, no activity transition is pending, and
    no transition was handled in the current loop iteration, one action is
    applied per loop iteration. The extra quiescence iteration lets a screen
    entered by one action run its first `loop()` (e.g. `MultimediaActivity`
@@ -160,23 +177,48 @@ is:
 | 删除书籍缓存 | `reader.delete_cache` | 已删除书籍缓存并返回首页。 |
 | 回到主页 | `app.go_home` | 已返回首页。 |
 
+### Menu ASR and wording aliases (added 2026-12-23)
+
+The fast-path phrase tables and the LLM router's command hints now cover the
+labels actually spoken/recognized on-device and common alternate wordings:
+`生子词` / `生词` / `复习生词` / `今日生字词` / `复习生字词` / `生词本` ->
+`app.open_review`; `阅读管理器` -> `app.open_management`; `微信阅读` ->
+`app.open_weread`; `文件传送` -> `app.open_transfer`; `爱助手` / `AI Hub` ->
+`app.open_ai`; `最近书` / `最近看的书` / `最近读的书` ->
+`app.open_recents`; `无线传书` / `传输文件` -> `app.open_transfer`;
+`飞鸽传输` / `飞歌传输` -> `app.open_pigeon`. A bare `书` hint is deliberately
+not added: `这本书讲了什么` must stay a book-content question and not become a
+menu command. The contract tests in `relay/tests/test_twin_core.py` cover the
+label table, these aliases and the non-command guard.
+
 ### Music playback (`media.play`, implemented and verified 2026-12-21)
 
 - Natural phrases such as `想听歌了`, `播放音乐`, `放首歌` map to `media.play`
   with `index` 0. Numbered phrases `播放第 2 首歌` / `来第二首` map to `index: 1`
   (1..128 spoken -> 0..127), with Chinese numerals supported. Bounds outside
   1..128 fall through to the LLM instead of guessing.
+- Goal-level song/artist phrases added 2026-12-23 map to `media.play` with
+  `query`, for example `播放晴天吧` -> `{"query":"晴天"}`, `播放周杰伦的《晴天》`
+  -> `{"query":"周杰伦 晴天"}`, `播放《晴天》` -> `{"query":"晴天"}`,
+  `播放周杰伦的歌` -> `{"query":"周杰伦"}`, `放一首晴天` -> `{"query":"晴天"}`.
+  Quoted titles preserve inner punctuation and artist titles normalize the
+  possessive `的`; bare verbs (`听晴天`) and non-command questions are not
+  treated as media goals.
 - Firmware `ActivityManager::twinMediaPlay` scans `/music` with the shared
   `MusicLibrary` scanner, returns `MediaPlayInfo` (`track_title` from the file
   stem, `track_index`, `track_count` with `hasTrackCount`) and defers
   `goToMultimedia(index)` until the Voice overlay closes. `MultimediaActivity`
   receives `autoPlayTrack` and calls `openTrack()` on its first loop.
+  `twinMediaPlayQuery` / `MusicLibrary::findTrackIndex` normalize case and drop
+  the possessive `的` and punctuation, then match exact, prefix, substring,
+  reverse-substring and subsequence over the sorted `/music` filename stems.
 - Success reply uses the device-reported title:
   `已打开多媒体，正在播放《<track_title>》。` (or `已打开多媒体，正在播放音乐。`
   when no title is reported). Empty library (`track_count == 0`) replies
   `音乐库为空，请先放入 MP3 音乐文件。`; out-of-range with a known count replies
   `音乐库里只有 N 首歌，找不到第 M 首。`; missing/unavailable host replies
-  `设备当前无法播放音乐。`.
+  `设备当前无法播放音乐。`; a query with no matching track replies
+  `音乐库里找不到《<query>》。`.
 - `MediaPlayerActivity::twinCollectState` publishes `playback.music`
   (`playing`/`paused`/`idle`), `track_title`, `track_index`, `track_count`, and
   sets `device.audio_state` to `playing`; `twinStopPlayback` stops music for
@@ -189,6 +231,75 @@ is:
   `relay/tests/test_twin_service.py` and host gtest
   `DeviceTwinTest.MediaPlayReportsLibraryResultAndFailures`, and verified on
   the device on 2026-12-21 (below).
+
+### Goal-level book opening (`app.open_book`, added 2026-12-23)
+
+- Book-title goal phrases map to `app.open_book({"query":"..."})`, for
+  example `打开三体` / `打开《三体》` -> `{"query":"三体"}`, `找一本三体` ->
+  `{"query":"三体"}`, `打开《三体：黑暗森林》` keeps the inner colon, and
+  `打开三体这本书吧` strips the trailing particle and generic `这本书` suffix.
+  Generic UI references (`打开一本书`, `打开一本`, `找一本书`, `这本书讲了什么`)
+  are rejected and remain non-commands.
+- Firmware `ActivityManager::twinOpenBook` resolves recent books first (with
+  title metadata), then does a bounded breadth-first SD-card scan
+  (`hasBookFileExtension`: `.epub`/`.xtc`/`.xtch`/`.txt`/`.md`; max 600 files,
+  64 directories, depth 4). Matching uses the same fuzzy score over path and
+  filename stems. Under the Voice overlay the resolved path is queued in the
+  pending FIFO; otherwise `goToReader` opens immediately.
+- Replies: success `已打开《<book_title>》。`; no match
+  `书架里找不到《<query>》。`; unavailable host
+  `设备当前无法打开该书籍。`. The protocol gained `NOT_FOUND` (mapped in
+  relay `control_protocol.py` / `tool_registry.py`) so missing songs/books are
+  reported honestly instead of as generic failures.
+- Host tests extend `DeviceTwinTest` to 29 tests, including query validation,
+  fuzzy matching, not-found mapping and open-book result serialization; the
+  public `TwinHost` hook has a safe default so legacy host fakes keep
+  compiling.
+
+### Live weather and web-search retrieval (added 2026-12-23)
+
+`relay/relay/retrieval.py` runs server-side before the normal LLM on both
+`POST /api/v1/chat` (when not a dictionary/word card) and voice sessions
+(`VoiceSession`); the ordinary chat path still uses `system=None` when no
+retrieval applies (`test_chat_default_mode_keeps_default_prompt`).
+
+- **Weather**: `detect_intent` recognizes weather/temperature/forecast questions
+  (case-insensitive, including English `weather|temperature|forecast`).
+  `WeatherStore.get_city` geocodes named cities through Open-Meteo
+  `https://geocoding-api.open-meteo.com/v1/search`; `GET /api/v1/weather`
+  accepts `?city=` or `?query=` (e.g. `杭州天气怎么样`). Answers are
+  deterministic from Open-Meteo (no LLM tokens), e.g.
+  `北京今天阴，当前 -1℃，气温 -6～4℃，降水概率 0%。数据来源：Open-Meteo。`.
+  Failures are explicit: `找不到城市「...」的天气信息。` and
+  `暂时无法获取天气信息，请稍后再试。`. Existing IP geolocation/pinned
+  location, TTL/stale cache and `weather.WeatherStore._get_text` test seam are
+  preserved.
+- **Web search**: explicit search/news and time-sensitive factual questions are
+  detected; ordinary chat, book discussion and reading questions stay on the
+  normal LLM path. Providers are `tavily` / `brave` / `serpapi` (API key
+  required), `searxng` / `custom` (base URL required), and `bing` (keyless
+  Bing RSS, default endpoint `https://cn.bing.com/search` with `format=rss` and
+  `mkt=zh-CN`; chosen because the production Shanghai host can reach it).
+  `WEB_SEARCH_TIMEOUT_S` and `WEB_SEARCH_MAX_RESULTS` bound the call; provider
+  aliases (`searx`, `serp`, `brave-search`, `bing-rss`, etc.) are normalized.
+  `/readyz` reports only `search: configured|missing_config` and never exposes
+  keys or base URLs.
+- **Grounded answer / honest failure**: on success the retrieved titles, URLs
+  and snippets are injected into the system prompt as facts and sources; the
+  model is instructed to answer only from them and list sources. Search failure
+  or missing configuration never reaches the LLM: deterministic replies are
+  `当前未配置网页搜索服务，无法查询实时信息。`,
+  `没有搜索到相关的实时结果。`, or `暂时无法获取实时搜索结果，请稍后再试。`.
+  These deterministic paths are HTTP 200 text (and existing streaming
+  `llm.start` / `llm.delta` / `llm.final` / `session.done` event shapes on
+  streaming chat), so voice/UI display and speak them honestly. Tests use the
+  `WebSearchClient._request` / `_search` seams and live HTTP mocks.
+- **Production deployment (2026-12-23)**: release `20261223-102442` with
+  `/etc/reading-companion/voice-relay.env` set to `WEB_SEARCH_PROVIDER=bing`,
+  `WEB_SEARCH_TIMEOUT_S=8`, `WEB_SEARCH_MAX_RESULTS=5`; `/readyz` reports
+  `search: configured`. Live `/api/v1/chat` smoke checks returned the Open-Meteo
+  Beijing answer with zero LLM usage and grounded answers with sources for
+  `帮我搜索一下今天的新闻` and `搜索一下上海电影节`.
 
 ### UI and settings control (`ui.*`, `settings.*`, implemented and verified 2026-12-21)
 
@@ -223,16 +334,19 @@ menus/settings reply `当前界面不支持该操作。` / `当前界面没有�
 
 ## Verification on the device
 
-Device: `/dev/ttyACM0`, board `ONEPAGE_S3`, firmware `1.16.7`.
+Device: `/dev/ttyACM0`, board `ONEPAGE_S3`, firmware `1.17.0` (flashed
+2026-12-23; historical 2026-12-19/21 verification ran firmware `1.16.7`).
 Book: spine 72 (`15.6. 引用循环会导致内存泄漏`), 21 pages in the chapter,
 in the `reading-companion-S003` reader.
 Relay at the 2026-12-19 verification: release `20261219-115126`, `/healthz`
 version `20261218-140901`. The 2026-12-21 fixes are deployed as release
 `20261221-103222`; the UI/settings increment is deployed as release
 `20261221-140822` (`/healthz` version `20261221-140822`, `/readyz` all
-configured/local, device reconnected with snapshot accepted). `LLM_MODEL` is
-`qwen3.8-flash`; the startup contract log reports that model and an
-`/api/v1/chat` smoke request returned HTTP 200 with usage.
+configured/local, device reconnected with snapshot accepted). The 2026-12-23
+increment is deployed as release `20261223-102442` with `/readyz` ASR/LLM/TTS/
+dictionary/weather/search configured. `LLM_MODEL` is `qwen3.8-flash`; the
+startup contract log reports that model and an `/api/v1/chat` smoke request
+returned HTTP 200 with usage.
 
 Every reader row was checked from a clean deterministic state (reset to Home,
 reopen the recent EPUB). Verification used both acoustic rounds (wake word
@@ -283,6 +397,41 @@ logged the `pendingActivity` error and dropped the Home request.
 | `把字号设为特大` / `字号设为中` / `查询字号` (HTTP) | Replies matched; restored to initial 中. |
 | `打开系统设置` (HTTP) | Existing `app.open_settings` mapping unchanged; Settings opened. |
 | `打开显示设置` (serial PCM -> SenseVoice ASR -> fast path -> TTS -> deferred ui.open) | ASR 6 chars, relay created `ui.open` (`expectedStateVersion` 16), `accepted`/`succeeded`, `voice_session_finished` result `success` with `llmFirstTokenMs=0`, `visibleTotalMs=372`, TTS reply 24 bytes (2.3 s audio), Voice closed -> Home -> Settings entered, state `settings.category=display`; `回到首页` returned `ui=home`, `reader=home`. |
+
+### 2026-12-23 real-device verification (firmware 1.17.0, relay 20261223-102442)
+
+Firmware was rebuilt and flashed over `/dev/ttyACM0`. The device reconnected to
+the relay on boot (`state_version=1`, Home, `control_connected=true`). HTTP
+`/api/v1/twin/.../voice` verified the deterministic target replies first; then
+synthetic 16 kHz PCM clips were sent through `CMD:VOICE_RX_BUF` (512-byte
+chunks every 8 ms) on the normal Voice screen, exercising local SenseVoice ASR
+-> relay fast path/retrieval -> TTS. `CMD:KEY back` closed the Voice overlay
+and drained any deferred device action.
+
+| Phrase / flow | Observed result |
+| --- | --- |
+| `播放周杰伦的《晴天》` (HTTP) | `matched:true`, reply `音乐库里找不到《周杰伦 晴天》。` (truthful not-found, no fabricated playback). |
+| `打开《三体》` (HTTP) | `matched:true`, reply `书架里找不到《三体》。` (truthful not-found). |
+| `打开博弈论` (HTTP) | Reply `已打开《博弈论》。`; twin projection reached `screen=reader`, `book_title=博弈论`, `chapter=封面`, page 1/1. |
+| `播放白玫瑰` (serial PCM -> ASR -> fast path -> TTS) | ASR 5 chars (`播放白玫瑰`), `llmFirstTokenMs=0`, `visibleTotalMs=391`, TTS reply 104 bytes. After `Back`: Voice exited -> Home -> Multimedia -> MediaPlayer, state `playback.music=playing`, track 1/36 `G.E.M. 鄧紫棋 - 紅薔薇白玫瑰 (EYES, NOSE, LIPS Cover)`. |
+| `打开博弈论` (serial PCM -> ASR -> fast path -> TTS) | ASR 5 chars (`打开博弈论`), `llmFirstTokenMs=0`, TTS reply 27 bytes (`已打开《博弈论》。`). After `Back`: Reader -> EpubReader opened `/微信读书/博弈论 [33500935].epub`, projection `book_title=博弈论`, `chapter=封面`, page 1/1. |
+| `北京今天天气怎么样` (serial PCM -> ASR -> retrieval -> TTS) | ASR 9 chars; server logged `voice retrieval kind=weather status=ok sources=1`; deterministic answer with `llmFirstTokenMs=0`, `llmFinalMs=0`, TTS reply 98 bytes. Answer screen screenshot read `北京今天阴，当前 -1℃，气温 -6～4℃，降水概率 0%。数据来源：Open-Meteo。` |
+| `帮我搜索一下今天的新闻` (serial PCM -> ASR -> web search -> LLM -> TTS) | ASR 11 chars; `web search ok provider=bing results=5`; `voice retrieval kind=search status=ok sources=5`; grounded answer streamed (`llmFirstTokenMs=581`, `llmFinalMs=3559`), TTS reply 1109 bytes; answer screen showed the generated summary citing retrieved sources. |
+| `生子词` (serial PCM -> ASR variant -> fast path -> TTS) | ASR 3 chars; fast path matched `app.open_review` with `llmFirstTokenMs=0` and TTS reply 21 bytes (`已打开生字词。`). After `Back`: Home -> Review (`ui=review`, `reader=review`, queue 3 due cards). |
+| `打开阅读管理器` (serial PCM -> ASR -> fast path -> TTS) | ASR 7 chars; fast path matched `app.open_management`, `llmFirstTokenMs=0`, TTS reply 24 bytes (`已打开阅读管理。`). After `Back`: Home -> ReadingManagement (`ui=management`, `reader=management`). |
+
+Server smoke checks on the deployed release `20261223-102442`:
+`/readyz` returned `search: configured`; `/api/v1/chat` `北京今天天气怎么样`
+returned the deterministic Open-Meteo answer with `usage 0/0`;
+`帮我搜索一下今天的新闻` and `搜索一下上海电影节` returned grounded answers
+with `来源:` lists and non-zero LLM usage; `GET /api/v1/weather?city=北京`
+returned `ok:true`, `city:北京`, `current {t:-1,w:0}`, two forecast days.
+
+Test/build results at 2026-12-23: relay `676 passed` (including
+`relay/tests/test_retrieval.py` and expanded twin/weather tests);
+`DeviceTwinTest` `29/29 passed`; `pio run -e onepage_s3` built successfully
+(Flash 6,523,319 B / 91.3%, RAM 136,800 B / 41.7%); the resulting firmware
+was flashed and verified above. The local worktree changes remain uncommitted.
 
 ### Home matrix (all 2026-12-19 acoustic)
 
@@ -534,9 +683,9 @@ error cases); `pio run -e onepage_s3` built (Flash 6,516,771 B / 91.2%, RAM
     deterministic out-of-range guard returning clarify, expanded gate hints,
     prompt disambiguation rules and deterministic fast phrases (`往回翻`,
     `去第N页`, `想听音乐了`, `把音乐停掉`, `别放了`). New regression tests added;
-    relay suite is now `567 passed`.
-  - These mass-eval fixes are in the local worktree only (not yet deployed);
-    production remains on release `20261221-151501`.
+    relay suite was `567 passed` at that point.
+  - These mass-eval fixes were in the local worktree on 2026-12-21 and are
+    included in release `20261223-102442`.
 
 ## Known gaps and operational notes
 
@@ -596,11 +745,31 @@ error cases); `pio run -e onepage_s3` built (Flash 6,516,771 B / 91.2%, RAM
   A plan longer than 4 steps needs a larger queue.
 - **`media.play` limits**: `/music` is scanned by `MusicLibrary` in sorted path
   order, capped at 128 `.mp3` files; `index` is 0-based and validated by relay
-  and firmware (`0..127`). On non-S3 targets or when the host reports no track
+  and firmware (`0..127`). A `query` is matched only against filename stems
+  (no ID3 tags), normalized for case, punctuation and the possessive `的`, using
+  exact/prefix/substring/subsequence matching; ambiguous matches pick the
+  first sorted candidate. On non-S3 targets or when the host reports no track
   count the relay says `设备当前无法播放音乐。`. On-device playback (default
   track, `播放第 2 首歌`, `playback.music` telemetry, and stopping music via
-  `tts.stop`) was verified with the 36-track library; the empty-library and
+  `tts.stop`) was verified with the 36-track library; query playback
+  (`播放白玫瑰` -> `紅薔薇白玫瑰`) and a not-found query
+  (`播放周杰伦的《晴天》`) were verified on 2026-12-23. The empty-library and
   out-of-range branches are covered by host gtest and relay tests.
+- **`app.open_book` limits**: recent-book metadata is searched first, then a
+  bounded breadth-first SD scan (at most 600 files, 64 directories, depth 4)
+  over `.epub`/`.xtc`/`.xtch`/`.txt`/`.md`. Books outside that bound, in other
+  formats, or with titles that do not fuzzily match the spoken query return
+  `书架里找不到《...》。`. Opening a book/reader transitions the screen
+  asynchronously; allow several seconds before reading the projection.
+- **Live retrieval limits**: weather answers come from Open-Meteo (pinned/IP
+  location or named-city geocoding) and are deterministic; web search uses the
+  configured provider (`bing` keyless RSS on production as of 2026-12-23, or
+  keyed Tavily/Brave/SerpAPI/SearXNG/custom). If the provider is unreachable or
+  returns nothing, the reply is the explicit deterministic failure message and
+  the LLM is not called. Search answer quality depends on the provider's RSS
+  result titles/snippets; missing configuration is reported as
+  `search: missing_config` and voice/chat says
+  `当前未配置网页搜索服务，无法查询实时信息。`.
 - **`reader.open_sync` precondition**: success is reported only if the reader
   can actually execute the action. With no stored KOReader credentials the
   device reports `NOT_AVAILABLE`, no `KOReaderSync` activity opens, and the

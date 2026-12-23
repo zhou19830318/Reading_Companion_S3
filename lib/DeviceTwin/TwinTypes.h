@@ -55,6 +55,7 @@ constexpr size_t kSettingType = 16;
 constexpr size_t kSettingOptionLabel = 48;
 constexpr size_t kSettingMaxOptions = 8;
 constexpr size_t kResultJson = 2048;
+constexpr size_t kQuery = 256;
 }  // namespace Limit
 
 // Copies valid UTF-8 bytes from src, truncating at a codepoint boundary so the

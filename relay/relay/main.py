@@ -51,6 +51,7 @@ from . import (
     pomodoro_store,
     protocol,
     reader_query,
+    retrieval,
     runtime,
     summary,
     t2i,
@@ -160,6 +161,7 @@ async def lifespan(app: FastAPI):
     log.info("twin store ready", extra={"db": str(twin.db_path)})
     app.state.markets = markets.MarketStore(settings)
     app.state.weather = weather.WeatherStore(settings)
+    app.state.retrieval = retrieval.RetrievalService(settings, weather_store=app.state.weather)
     app.state.tts_active = 0
     log.info(
         "calendar services ready",
@@ -325,22 +327,37 @@ async def market_lookup(request: Request, code: str = "", period: str = "1d"):
         return JSONResponse(status_code=exc.status, content={"ok": False, "error": exc.code})
 
 
+def _client_address(request: Request) -> str:
+    # uvicorn runs without --proxy-headers, so client.host stays the nginx
+    # peer; X-Forwarded-For carries the caller behind the shipped nginx site
+    # and resolve_client_ip also covers a deployment without that chain.
+    return weather.resolve_client_ip(
+        request.headers.get("x-forwarded-for"),
+        request.client.host if request.client else None,
+    )
+
+
 @app.get("/api/v1/weather")
-async def calendar_weather(request: Request, days: int | None = None):
+async def calendar_weather(
+    request: Request,
+    days: int | None = None,
+    city: str = "",
+    query: str = "",
+):
     _, error = _device_or_error(request)
     if error is not None:
         return error
     settings = get_settings()
     wanted = days if isinstance(days, int) and 1 <= days <= settings.weather_days else settings.weather_days
-    # uvicorn runs without --proxy-headers, so client.host stays the nginx
-    # peer; X-Forwarded-For carries the caller behind the shipped nginx site
-    # and resolve_client_ip also covers a deployment without that chain.
-    address = weather.resolve_client_ip(
-        request.headers.get("x-forwarded-for"),
-        request.client.host if request.client else None,
-    )
+    address = _client_address(request)
+    # An explicit city (query param or text question) is geocoded by name;
+    # otherwise the caller's public address (or the pinned location) is used.
+    named_city = city.strip() or weather.extract_city(query)
     try:
-        payload = await request.app.state.weather.get(address, wanted)
+        if named_city:
+            payload = await request.app.state.weather.get_city(named_city, wanted)
+        else:
+            payload = await request.app.state.weather.get(address, wanted)
     except weather.WeatherError as exc:
         metrics.weather_requests_total.labels(result=exc.code).inc()
         return JSONResponse(status_code=exc.status, content={"ok": False, "error": exc.code})
@@ -633,7 +650,13 @@ async def voice_stream(websocket: WebSocket) -> None:
 
                     command_handler = _voice_command
                 session = VoiceSession(
-                    settings, send_json, event, on_finish, command_handler=command_handler
+                    settings,
+                    send_json,
+                    event,
+                    on_finish,
+                    command_handler=command_handler,
+                    retrieval=getattr(websocket.app.state, "retrieval", None),
+                    client_address=_client_address(websocket),
                 )
                 app.state.sessions.add(session)
                 await session.handle_session_start()
@@ -1045,6 +1068,48 @@ async def chat(request: Request, body: ChatRequest):
         system = settings.llm_word_system_prompt
     card_mode = dict_mode or word_mode
     max_tokens = body.maxTokens or (settings.dict_max_tokens if card_mode else settings.max_llm_output_tokens)
+
+    # Live retrieval (weather + configured web search) for ordinary chat. Card
+    # modes are dictionary/word lookups; they never trigger a web query.
+    retrieval_result = retrieval.RetrievalResult("none", "skipped", query=body.text)
+    service = None
+    if not card_mode:
+        service = getattr(request.app.state, "retrieval", None)
+        if service is not None:
+            retrieval_result = await service.run(body.text, address=_client_address(request))
+            if retrieval_result.kind != "none":
+                log.info(
+                    "chat retrieval",
+                    extra={
+                        "kind": retrieval_result.kind,
+                        "status": retrieval_result.status,
+                        "sources": len(retrieval_result.sources),
+                    },
+                )
+    if retrieval_result.kind != "none" and retrieval_result.answer is not None:
+        # Deterministic weather answers and honest retrieval-failure replies
+        # never pass through the model (which could invent facts).
+        answer = retrieval_result.answer
+        if not body.stream:
+            return {
+                "requestId": request_id,
+                "text": answer,
+                "usage": {"inputTokens": 0, "outputTokens": 0},
+            }
+
+        async def retrieval_events():
+            yield _sse({"type": "llm.start", "requestId": request_id})
+            yield _sse({"type": "llm.delta", "requestId": request_id, "text": answer})
+            yield _sse({"type": "session.done", "requestId": request_id})
+
+        return StreamingResponse(
+            retrieval_events(), media_type="text/event-stream", headers=SSE_HEADERS
+        )
+    if retrieval_result.kind == "search" and retrieval_result.status == "ok" and service is not None:
+        # Ground the model only on the fetched snippets; system=None is kept
+        # for every ordinary chat turn (default provider prompt).
+        system = service.grounded_system_prompt(retrieval_result)
+
     provider = make_llm_provider(settings)
 
     if not body.stream:

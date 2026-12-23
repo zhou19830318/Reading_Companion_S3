@@ -20,25 +20,6 @@
 
 HalClock halClock;  // Singleton instance
 
-#if BOARD_HAS_RTC
-
-// DS3231 register layout (BCD encoded):
-//   0x00: Seconds  (bits 6-4 = tens, bits 3-0 = ones)
-//   0x01: Minutes  (bits 6-4 = tens, bits 3-0 = ones)
-//   0x02: Hours    (bit 6 = 12/24 mode, bits 5-4 = tens, bits 3-0 = ones)
-//
-// PCF8563 (OnePage V3.1) register layout (BCD encoded):
-//   0x00: Control_1 (bit 5 = STOP)
-//   0x01: Control_2
-//   0x02: Seconds (bit 7 = VL = clock integrity not guaranteed)
-//   0x03: Minutes
-//   0x04: Hours (bit 5 = 12/24 mode; we keep it in 24h mode)
-
-static uint8_t bcdToDec(uint8_t bcd) { return ((bcd >> 4) * 10) + (bcd & 0x0F); }
-static uint8_t decToBcd(uint8_t dec) { return ((dec / 10) << 4) | (dec % 10); }
-
-static bool bcdValid(uint8_t bcd) { return (bcd & 0x0F) <= 9 && ((bcd >> 4) & 0x0F) <= 9; }
-
 // 0 = Sunday .. 6 = Saturday (Sakamoto). Derived from the date because the two
 // RTCs number weekday registers differently and neither matches a civil index
 // we would want to render.
@@ -57,8 +38,8 @@ static uint8_t daysInMonth(uint16_t year, uint8_t month) {
   return days[month - 1];
 }
 
-// Days since 1970-01-01 (Howard Hinnant's days_from_civil). Used to turn the
-// RTC's civil UTC fields into an epoch for settimeofday().
+// Days since 1970-01-01 (Howard Hinnant's days_from_civil). Used to turn civil
+// UTC fields into an epoch for settimeofday() and RTC-system-clock seeding.
 static int64_t daysFromCivilUtc(int year, unsigned month, unsigned day) {
   year -= month <= 2;
   const int era = (year >= 0 ? year : year - 399) / 400;
@@ -67,6 +48,25 @@ static int64_t daysFromCivilUtc(int year, unsigned month, unsigned day) {
   const unsigned doe = yoe * 365u + yoe / 4u - yoe / 100u + doy;
   return static_cast<int64_t>(era) * 146097 + static_cast<int64_t>(doe) - 719468;
 }
+
+#if BOARD_HAS_RTC
+
+// DS3231 register layout (BCD encoded):
+//   0x00: Seconds  (bits 6-4 = tens, bits 3-0 = ones)
+//   0x01: Minutes  (bits 6-4 = tens, bits 3-0 = ones)
+//   0x02: Hours    (bit 6 = 12/24 mode, bits 5-4 = tens, bits 3-0 = ones)
+//
+// PCF8563 (OnePage V3.1) register layout (BCD encoded):
+//   0x00: Control_1 (bit 5 = STOP)
+//   0x01: Control_2
+//   0x02: Seconds (bit 7 = VL = clock integrity not guaranteed)
+//   0x03: Minutes
+//   0x04: Hours (bit 5 = 12/24 mode; we keep it in 24h mode)
+
+static uint8_t bcdToDec(uint8_t bcd) { return ((bcd >> 4) * 10) + (bcd & 0x0F); }
+static uint8_t decToBcd(uint8_t dec) { return ((dec / 10) << 4) | (dec % 10); }
+
+static bool bcdValid(uint8_t bcd) { return (bcd & 0x0F) <= 9 && ((bcd >> 4) & 0x0F) <= 9; }
 
 static bool readI2CReg8(uint8_t addr, uint8_t reg, uint8_t* outValue) {
   Wire.beginTransmission(addr);
@@ -199,6 +199,8 @@ bool HalClock::getDate(uint16_t& year, uint8_t& month, uint8_t& day, uint8_t& we
   weekday = dt.weekday;
   return true;
 }
+
+bool HalClock::needsSync() const { return _available && !_timeValid; }
 
 bool HalClock::getTime(uint8_t& hour, uint8_t& minute) const {
   if (!_available || !_timeValid) return false;
@@ -403,15 +405,22 @@ bool HalClock::syncFromNTP() {
 #else  // !BOARD_HAS_RTC (ESP32-C61: no RTC fitted)
 
 void HalClock::begin() {
-  // isAvailable() stays false: it means "an RTC is fitted" and gates the clock
-  // settings. The calendar still gets a date once SNTP sets the system clock.
+  // isAvailable() stays false: it means "a physical RTC is fitted". The clock
+  // UI uses hasTimeSource(), which is true on this board because the SNTP-seeded
+  // system clock is always a valid time source once Wi-Fi brings time in.
   _available = false;
   LOG_INF("CLK", "RTC not fitted; time comes from SNTP when Wi-Fi is up");
 }
 
+bool HalClock::needsSync() const {
+  // RAM-only system clock: after every reboot/power loss it is back at the
+  // epoch, so SNTP must run again even if clockHasBeenSynced was persisted.
+  return !getDateTime().valid;
+}
+
 HalClock::DateTime HalClock::getDateTime() const {
-  // No RTC: fall back to the system clock, which NetBootstrap::ensureSystemTime()
-  // seeds over Wi-Fi. Like the RTC path this returns UTC; the caller applies
+  // No RTC: fall back to the system clock, which SNTP/NetBootstrap seeds over
+  // Wi-Fi. Like the RTC path this returns UTC; the caller applies
   // SETTINGS.clockUtcOffsetQ. RAM-only, so a power cycle starts at the epoch
   // until the next sync.
   DateTime dt;
@@ -451,12 +460,34 @@ bool HalClock::getTime(uint8_t& hour, uint8_t& minute) const {
 }
 
 bool HalClock::syncFromNTP() {
-  // Nothing to write back to an RTC, but SNTP still sets the system clock,
-  // which is what the calendar reads on this board.
-  return NetBootstrap::ensureSystemTime();
+  // Nothing to write back to an RTC, but SNTP sets the system clock, which is
+  // what the calendar and status-bar clock read on this board. Force a fresh
+  // request so the manual "Sync clock now" action really re-syncs.
+  return NetBootstrap::syncSystemTimeNow();
 }
 
-bool HalClock::setDateTime(uint16_t, uint8_t, uint8_t, uint8_t, uint8_t, uint8_t) { return false; }
+bool HalClock::setDateTime(uint16_t year, uint8_t month, uint8_t day, uint8_t hour, uint8_t minute, uint8_t second) {
+  if (hour > 23 || minute > 59 || second > 59) return false;
+  if (month < 1 || month > 12 || day < 1 || day > daysInMonth(year, month)) {
+    LOG_ERR("CLK", "setDateTime: bad date %04u-%02u-%02u", year, month, day);
+    return false;
+  }
+  const int64_t epoch = daysFromCivilUtc(year, month, day) * 86400 + static_cast<int64_t>(hour) * 3600 +
+                        static_cast<int64_t>(minute) * 60 + second;
+  constexpr int64_t MIN_VALID_EPOCH = 1600000000;
+  if (epoch < MIN_VALID_EPOCH) {
+    LOG_ERR("CLK", "setDateTime: date too old for system clock");
+    return false;
+  }
+  timeval tv{};
+  tv.tv_sec = static_cast<time_t>(epoch);
+  if (settimeofday(&tv, nullptr) != 0) {
+    LOG_ERR("CLK", "settimeofday failed for epoch %lld", static_cast<long long>(epoch));
+    return false;
+  }
+  LOG_INF("CLK", "System clock set to %04u-%02u-%02u %02u:%02u:%02u UTC", year, month, day, hour, minute, second);
+  return true;
+}
 
 bool HalClock::seedSystemTimeFromRTC() { return false; }
 

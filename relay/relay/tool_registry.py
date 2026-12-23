@@ -25,6 +25,7 @@ INVALID_PARAMS = "INVALID_PARAMS"
 STALE_STATE = "STALE_STATE"
 NOT_AVAILABLE = "NOT_AVAILABLE"
 OUT_OF_RANGE = "OUT_OF_RANGE"
+NOT_FOUND = "NOT_FOUND"
 CONFIRMATION_REQUIRED = "CONFIRMATION_REQUIRED"
 
 
@@ -94,13 +95,47 @@ def _validate_goto(params: dict[str, Any]) -> dict[str, Any]:
     return {"page": int(page)}
 
 
+def _validate_query_text(value: Any, name: str = "query") -> str:
+    """Validate a target title/artist query: trimmed, safe UTF-8, bounded."""
+    if not isinstance(value, str):
+        raise ToolError(INVALID_PARAMS, f"{name} must be a string")
+    text = value.strip()
+    if not text:
+        raise ToolError(INVALID_PARAMS, f"{name} must not be empty")
+    if len(text) > 80:
+        raise ToolError(INVALID_PARAMS, f"{name} must be at most 80 characters")
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in text):
+        raise ToolError(INVALID_PARAMS, f"{name} contains control characters")
+    try:
+        encoded = text.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise ToolError(INVALID_PARAMS, f"{name} must be valid UTF-8") from exc
+    if len(encoded) > 255:
+        raise ToolError(INVALID_PARAMS, f"{name} is too long")
+    return text
+
+
 def _validate_media_play(params: dict[str, Any]) -> dict[str, Any]:
     params = _require_dict(params)
-    _require_only(params, {"index"})
+    _require_only(params, {"index", "query"})
+    has_index = "index" in params
+    has_query = "query" in params
+    if has_index and has_query:
+        raise ToolError(INVALID_PARAMS, "provide exactly one of index or query")
+    if has_query:
+        return {"query": _validate_query_text(params["query"], "query")}
     index = params.get("index", 0)
     if not _strict_int(index) or index < 0 or index > 127:
         raise ToolError(INVALID_PARAMS, "index must be an integer between 0 and 127")
     return {"index": int(index)}
+
+
+def _validate_open_book(params: dict[str, Any]) -> dict[str, Any]:
+    params = _require_dict(params)
+    _require_only(params, {"query"})
+    if "query" not in params:
+        raise ToolError(INVALID_PARAMS, "query is required")
+    return {"query": _validate_query_text(params["query"], "query")}
 
 
 # ── ui.* / settings.* (firmware digital-twin control-plane extension) ──────
@@ -417,10 +452,22 @@ TOOLS: dict[str, ToolSpec] = {
     "app.open_multimedia": _menu_tool("app.open_multimedia", "Open multimedia (多媒体)."),
     "app.open_transfer": _menu_tool("app.open_transfer", "Open file transfer (文件传输)."),
     "app.open_pigeon": _menu_tool("app.open_pigeon", "Open Pigeon messaging (飞鸽传书)."),
+    "app.open_book": ToolSpec(
+        name="app.open_book",
+        risk="L1",
+        description="Open a local book by title/filename query from recent books or the SD card.",
+        validator=_validate_open_book,
+        mutating=True,
+        requires_fresh_state=False,
+        default_expires_ms=8000,
+    ),
     "media.play": ToolSpec(
         name="media.play",
         risk="L1",
-        description="Open Multimedia and play the local /music track at a 0-based index (default 0, the recommended track).",
+        description=(
+            "Open Multimedia and play a local /music track by 0-based index (default 0, the "
+            "recommended track) or by title/artist query (params: index OR query)."
+        ),
         validator=_validate_media_play,
         mutating=True,
         requires_fresh_state=False,

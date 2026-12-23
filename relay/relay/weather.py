@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import ipaddress
 import logging
+import re
 import time
 from collections import OrderedDict
 from dataclasses import dataclass
@@ -45,6 +46,10 @@ IPINFO_SELF_URL = "https://ipinfo.io/json"
 IPAPI_URL = "http://ip-api.com/json/{ip}"
 IPAPI_FIELDS = "status,message,city,regionName,lat,lon"
 OPEN_METEO_URL = "https://api.open-meteo.com/v1/forecast"
+OPEN_METEO_GEOCODING_URL = "https://geocoding-api.open-meteo.com/v1/search"
+
+# Same labels as the firmware's weather card (STR_WX_*).
+WEATHER_LABELS = ("晴", "多云", "阴", "雾", "小雨", "大雨", "雪", "雷")
 
 # One geocode per source address per day: a device reconnecting all evening
 # must not spend the provider's rate limit, and addresses rarely move.
@@ -81,6 +86,129 @@ class Place:
     city: str
     lat: float
     lon: float
+
+
+_WEATHER_KEYWORD_RE = re.compile(
+    r"天气|气温|温度|下雨|下雪|降雨|降雪|晴天|阴天|刮风|风力|空气质量|预报|多少度|穿什么|带伞|"
+    r"weather|temperature|forecast",
+    re.IGNORECASE,
+)
+_TIME_WORDS = (
+    "大后天", "未来三天", "未来几天", "未来一周", "这周末", "下周末", "今天", "今日", "明天", "明日",
+    "后天", "现在", "目前", "当前", "今晚", "早上", "上午", "中午", "下午", "晚上", "白天", "夜间",
+    "夜里", "未来", "这几天", "最近", "本周", "这周", "周末",
+)
+_REQUEST_PREFIXES = (
+    "帮我看看", "帮我查一下", "帮我查查", "帮我查询", "帮我查", "帮我", "帮忙", "麻烦", "请问",
+    "查一下", "查一查", "查查", "查询", "搜索一下", "搜一下", "搜索", "搜搜", "看看", "看一下",
+    "告诉我", "我想知道", "想知道", "想问一下", "问一下", "请问一下", "说说",
+)
+_GENERIC_LOCATIONS = {
+    "这里", "这儿", "那里", "那儿", "本地", "当地", "外面", "附近", "这边", "那边", "我们", "我这",
+    "我这边", "家", "家里", "这", "那", "哪", "哪里", "哪儿",
+}
+
+
+def _clean_location_fragment(text: str) -> str:
+    value = re.sub(r"[\s，。！？、,.!?：:；;\"\'“”‘’《》()（）]", "", text)
+    for _ in range(4):
+        before = value
+        for word in _TIME_WORDS:
+            value = value.replace(word, "")
+        for prefix in _REQUEST_PREFIXES:
+            if value.startswith(prefix):
+                value = value[len(prefix):]
+        value = value.strip("的在去从到")
+        for suffix in ("会不会", "是不是", "会", "要", "有", "怎么样", "如何", "多少", "什么", "吗", "呢"):
+            if value.endswith(suffix):
+                value = value[: -len(suffix)]
+        value = value.strip("的在去从到")
+        if value == before:
+            break
+    if value.endswith("市") and len(value) >= 3:
+        value = value[:-1]
+    if len(value) < 2 or len(value) > 8:
+        return ""
+    if value in _GENERIC_LOCATIONS:
+        return ""
+    if re.search(r"怎么样|多少|什么|如何|吗|呢|是不是|会不会|天气|气温|温度|下雨|下雪", value):
+        return ""
+    if not re.fullmatch(r"[\u4e00-\u9fff]+|[A-Za-z][A-Za-z .'-]+", value):
+        return ""
+    return value.strip()
+
+
+def extract_city(text: str) -> str | None:
+    """Extract an explicit city name from a Chinese/English weather question.
+
+    Returns None for "here" questions ("今天天气怎么样") and generic locations
+    ("外面", "本地"), so callers fall back to IP-based location.
+    """
+    if not isinstance(text, str):
+        return None
+    raw = text.strip()
+    if not raw:
+        return None
+    match = re.search(r"(?:天气|气温|温度|weather|temperature|forecast).*?\bin\s+([A-Za-z][A-Za-z .'-]{1,30})", raw, re.I)
+    if match:
+        candidate = re.sub(r"[?.!]+$", "", match.group(1)).strip()
+        if candidate:
+            return candidate
+    keyword = _WEATHER_KEYWORD_RE.search(raw)
+    if keyword is None:
+        return None
+    before = raw[: keyword.start()]
+    city = _clean_location_fragment(before)
+    return city or None
+
+
+def format_weather_answer(payload: dict, query: str = "") -> str:
+    """Turn a forecast payload into a short deterministic Chinese answer."""
+    city = str(payload.get("city") or "").strip() or "当地"
+    days = payload.get("days") if isinstance(payload.get("days"), list) else []
+    current = payload.get("current") if isinstance(payload.get("current"), dict) else {}
+
+    day_index = 0
+    day_prefix = "今天"
+    if "大后天" in query:
+        day_index, day_prefix = 3, "大后天"
+    elif "后天" in query:
+        day_index, day_prefix = 2, "后天"
+    elif "明天" in query or "明日" in query:
+        day_index, day_prefix = 1, "明天"
+
+    parts: list[str] = []
+    selected = days[day_index] if day_index < len(days) and isinstance(days[day_index], dict) else None
+    if selected is None and days and isinstance(days[0], dict):
+        selected = days[0]
+        if day_index != 0:
+            day_prefix = "今天"
+    if selected is not None:
+        try:
+            category = int(selected.get("w", UNKNOWN_CATEGORY))
+        except (TypeError, ValueError):
+            category = UNKNOWN_CATEGORY
+        label = WEATHER_LABELS[category] if 0 <= category < len(WEATHER_LABELS) else "阴"
+        parts.append(f"{city}{day_prefix}{label}")
+        if day_index == 0 and isinstance(current, dict) and current.get("t") is not None:
+            parts.append(f"当前 {_as_int(current.get('t'))}℃")
+        hi = selected.get("hi")
+        lo = selected.get("lo")
+        if hi is not None and lo is not None:
+            parts.append(f"气温 {_as_int(lo)}～{_as_int(hi)}℃")
+        if selected.get("rain") is not None:
+            parts.append(f"降水概率 {_as_int(selected.get('rain'))}%")
+    elif isinstance(current, dict) and current.get("t") is not None:
+        category = category_for(current.get("w"))
+        label = WEATHER_LABELS[category] if 0 <= category < len(WEATHER_LABELS) else "阴"
+        parts.append(f"{city}现在{label}")
+        parts.append(f"{_as_int(current.get('t'))}℃")
+    else:
+        return "暂时无法获取天气信息，请稍后再试。"
+    answer = f"{parts[0]}，" + "，".join(parts[1:]) + "。" if len(parts) > 1 else parts[0] + "。"
+    if payload.get("stale"):
+        answer += "以上为最近一次缓存的天气数据。"
+    return answer + "数据来源：Open-Meteo。"
 
 
 def resolve_client_ip(forwarded_for: str | None, client_host: str | None) -> str:
@@ -281,6 +409,64 @@ class WeatherStore:
             return hit[1]
         raise WeatherError("geo_failed")
 
+    # -------------------------------------------------------------- named city
+    async def _geocode_city(self, city: str) -> Place | None:
+        payload = await self._get_json(
+            OPEN_METEO_GEOCODING_URL,
+            params={"name": city, "count": 1, "language": "zh", "format": "json"},
+            timeout=self.settings.weather_geo_timeout_s,
+        )
+        results = payload.get("results")
+        if not isinstance(results, list) or not results:
+            return None
+        item = results[0]
+        if not isinstance(item, dict):
+            return None
+        name = str(item.get("name") or city).strip()
+        return self._place_from(name, item.get("admin1") or item.get("country"), item.get("latitude"),
+                                item.get("longitude"))
+
+    async def place_for_city(self, city: str) -> Place:
+        name = (city or "").strip()
+        if not name or len(name) > 60 or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in name):
+            raise WeatherError("city_not_found", 404)
+        key = "city:" + name.lower()
+        now = time.time()
+        hit = self.geo.get(key)
+        if hit is not None and now - hit[0] < GEO_TTL_S:
+            self.geo.move_to_end(key)
+            return hit[1]
+
+        candidates = [name]
+        if name.endswith("市") and len(name) >= 3:
+            candidates.append(name[:-1])
+        had_match = False
+        errors: list[str] = []
+        for candidate in candidates:
+            try:
+                place = await self._geocode_city(candidate)
+            except WeatherError as exc:
+                errors.append(exc.code)
+                continue
+            if place is None:
+                continue
+            had_match = True
+            self.geo[key] = (now, place)
+            self.geo.move_to_end(key)
+            while len(self.geo) > MAX_GEO_KEYS:
+                self.geo.popitem(last=False)
+            log.info("weather city geo ok", extra={"city": place.city})
+            return place
+        if not had_match and not errors:
+            raise WeatherError("city_not_found", 404)
+        if had_match:  # pragma: no cover - defensive
+            return hit[1]  # type: ignore[index]
+        if hit is not None:
+            return hit[1]
+        if all(code in ("upstream_unavailable", "upstream_status", "upstream_payload") for code in errors):
+            raise WeatherError("geo_failed", 502)
+        raise WeatherError("city_not_found", 404)
+
     # ---------------------------------------------------------------- forecast
     async def _fetch_forecast(self, place: Place, days: int) -> dict:
         payload = await self._get_json(
@@ -333,6 +519,13 @@ class WeatherStore:
 
     async def get(self, address: str, days: int = 5) -> dict:
         place = await self.place_for(address)
+        return await self._get_for_place(place, days)
+
+    async def get_city(self, city: str, days: int = 5) -> dict:
+        place = await self.place_for_city(city)
+        return await self._get_for_place(place, days)
+
+    async def _get_for_place(self, place: Place, days: int = 5) -> dict:
         key = place.city.lower() or f"{place.lat:.2f},{place.lon:.2f}"
         now = time.time()
 

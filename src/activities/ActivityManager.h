@@ -76,6 +76,8 @@ class ActivityManager : public DeviceTwin::TwinHost {
     char action[DeviceTwin::Limit::kAction + 1] = {};
     char target[DeviceTwin::Limit::kUiTarget + 1] = {};
     char item[DeviceTwin::Limit::kUiItem + 1] = {};
+    char query[DeviceTwin::Limit::kQuery + 1] = {};
+    char path[256] = {};
     int32_t mediaIndex = 0;
     int32_t index = 0;
     bool hasItem = false;
@@ -223,6 +225,8 @@ class ActivityManager : public DeviceTwin::TwinHost {
   bool twinGoHome() override;
   bool twinOpenAction(const char* action) override;
   DeviceTwin::MediaPlayStatus twinMediaPlay(int index, DeviceTwin::MediaPlayInfo& info) override;
+  DeviceTwin::MediaPlayStatus twinMediaPlayQuery(const char* query, DeviceTwin::MediaPlayInfo& info) override;
+  DeviceTwin::BookOpenStatus twinOpenBook(const char* query, DeviceTwin::BookOpenInfo& info) override;
   DeviceTwin::NavigationPoll twinPollNavigation(const DeviceTwin::NavigationRequest& request,
                                                 uint32_t settledFrames) override;
   void twinCancelNavigation() override;
@@ -245,10 +249,12 @@ class ActivityManager : public DeviceTwin::TwinHost {
   // While the Voice overlay sits on top, twin state and navigation refer to the
   // activity underneath it (the reader or whatever screen the user was on).
   Activity* twinNavTarget() const;
-  bool enqueueTwinAction(const char* action, int32_t mediaIndex = 0);
+  bool enqueueTwinAction(const char* action, int32_t mediaIndex = 0, const char* query = nullptr,
+                         const char* path = nullptr);
   bool enqueueTwinUiAction(const char* action, const char* target, const char* item, int32_t index, bool hasItem,
                            bool hasIndex);
-  bool applyTwinOpenAction(const char* action, int32_t mediaIndex = 0);
+  bool applyTwinOpenAction(const char* action, int32_t mediaIndex = 0, const char* query = nullptr,
+                           const char* path = nullptr);
   DeviceTwin::UiActionStatus applyUiOpenTargetNow(const char* target);
   DeviceTwin::UiActionStatus applyUiSelectNow(const char* item, bool hasItem, int32_t index, bool hasIndex);
   DeviceTwin::UiActionStatus applyUiBackNow();

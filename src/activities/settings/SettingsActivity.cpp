@@ -11,7 +11,7 @@
 #include "AiSyncActivity.h"
 #include "BoardFeatures.h"
 #include "ButtonRemapActivity.h"
-#if defined(ONEPAGE_C61) && defined(CONFIG_BT_ENABLED)
+#if defined(ONEPAGE_C61)
 #include "BlePageTurnerActivity.h"
 #include "bluetooth/BleHidHost.h"
 #endif
@@ -70,7 +70,7 @@ void SettingsActivity::rebuildSettingsLists() {
   // Append device-only ACTION items
   controlsSettings.insert(controlsSettings.begin(),
                           SettingInfo::Action(StrId::STR_REMAP_FRONT_BUTTONS, SettingAction::RemapFrontButtons));
-#if defined(ONEPAGE_C61) && defined(CONFIG_BT_ENABLED)
+#if defined(ONEPAGE_C61)
   controlsSettings.push_back(SettingInfo::Toggle(StrId::STR_BLE_PAGE_TURNER, &CrossPointSettings::blePageTurnerOn));
 #endif
   systemSettings.push_back(SettingInfo::Action(StrId::STR_WIFI_NETWORKS, SettingAction::Network));
@@ -231,7 +231,7 @@ void SettingsActivity::toggleCurrentSetting() {
   }
 #endif
 
-#if defined(ONEPAGE_C61) && defined(CONFIG_BT_ENABLED)
+#if defined(ONEPAGE_C61)
   // BLE page-turner switch: flip on/off, then start/stop BLE. Turning on with no
   // pairing yet opens the pairing page; turning on when already paired just
   // reconnects. Turning off stops BLE but keeps the bound device + learned keys.

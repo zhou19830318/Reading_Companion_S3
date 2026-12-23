@@ -14,7 +14,7 @@ from relay.control_protocol import (
 )
 from relay.tool_registry import ToolError, validate_command
 from relay.twin_store import TwinStore
-from relay.voice_commands import parse_voice_command
+from relay.voice_commands import parse_voice_command, parse_voice_plan
 
 
 def snapshot(version: int = 1, event: str = "ev1", boot: str = "boot-a", **reader):
@@ -278,6 +278,95 @@ def test_parse_voice_command_asr_homophones(text, action):
     assert cmd.action == action
 
 
+@pytest.mark.parametrize(
+    "text,action",
+    [
+        # Menu-label aliases and ASR variants beyond the canonical labels.
+        ("生子词", "app.open_review"),
+        ("打开生子词", "app.open_review"),
+        ("生词本", "app.open_review"),
+        ("打开生词本", "app.open_review"),
+        ("今日生字词", "app.open_review"),
+        ("复习生字词", "app.open_review"),
+        ("打开阅读管理器", "app.open_management"),
+        ("微信阅读", "app.open_weread"),
+        ("文件传送", "app.open_transfer"),
+        ("爱助手", "app.open_ai"),
+        ("ai hub", "app.open_ai"),
+    ],
+)
+def test_parse_voice_command_extended_menu_aliases(text, action):
+    cmd = parse_voice_command(text)
+    assert cmd is not None, text
+    assert cmd.action == action
+
+
+@pytest.mark.parametrize(
+    "text,action,params",
+    [
+        ("播放周杰伦的《晴天》", "media.play", {"query": "周杰伦 晴天"}),
+        ("我想听周杰伦的《晴天》", "media.play", {"query": "周杰伦 晴天"}),
+        ("播放《晴天》", "media.play", {"query": "晴天"}),
+        ("播放周杰伦的歌", "media.play", {"query": "周杰伦"}),
+        ("放一首晴天", "media.play", {"query": "晴天"}),
+        ("来一首晴天", "media.play", {"query": "晴天"}),
+        ("我想听周杰伦的晴天", "media.play", {"query": "周杰伦的晴天"}),
+        ("播放周杰伦的《七里香》这首歌", "media.play", {"query": "周杰伦 七里香"}),
+        ("打开《三体》", "app.open_book", {"query": "三体"}),
+        ("打开三体", "app.open_book", {"query": "三体"}),
+        ("我想看三体这本书", "app.open_book", {"query": "三体"}),
+        ("打开《三体：黑暗森林》", "app.open_book", {"query": "三体：黑暗森林"}),
+        ("找一本三体", "app.open_book", {"query": "三体"}),
+        ("打开三体这本书吧", "app.open_book", {"query": "三体"}),
+        ("打开《再见》", "app.open_book", {"query": "再见"}),
+        ("播放晴天吧", "media.play", {"query": "晴天"}),
+    ],
+)
+def test_parse_voice_goal_targets(text, action, params):
+    cmd = parse_voice_command(text)
+    assert cmd is not None, text
+    assert cmd.action == action
+    assert cmd.params == params
+    assert cmd.kind == action
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "帮我打开那个设置",
+        "这本书讲了什么",
+        "打开显示设置然后讲个故事",
+        "听晴天",
+        "听说明天会下雨",
+        "看三体",
+        "找一本书",
+        "打开一本书",
+        "打开一本",
+    ],
+)
+def test_parse_voice_goal_guards_do_not_hijack_chat(text):
+    assert parse_voice_command(text) is None
+
+
+def test_parse_voice_plan_compound_goal_steps():
+    plan = parse_voice_plan("播放周杰伦的《晴天》然后回到首页")
+    assert [(c.action, c.params) for c in plan] == [
+        ("media.play", {"query": "周杰伦 晴天"}),
+        ("app.go_home", {}),
+    ]
+    plan = parse_voice_plan("打开《三体》，然后回到首页")
+    assert [(c.action, c.params) for c in plan] == [
+        ("app.open_book", {"query": "三体"}),
+        ("app.go_home", {}),
+    ]
+    plan = parse_voice_plan("打开《三体》然后打开《活着》")
+    assert [(c.action, c.params) for c in plan] == [
+        ("app.open_book", {"query": "三体"}),
+        ("app.open_book", {"query": "活着"}),
+    ]
+    assert parse_voice_plan("打开显示设置然后讲个故事") is None
+
+
 def test_parse_voice_plan_compound():
     from relay.voice_commands import parse_voice_plan
 
@@ -360,10 +449,19 @@ def test_tool_registry_strict_schema_and_allowlist(tmp_path):
     with pytest.raises(ToolError) as exc:
         validate_command("app.open_calendar", {"page": 1}, dev)
     assert exc.value.code == "INVALID_PARAMS"
-    # media.play takes an optional 0-based index in 0..127.
+    # media.play takes an optional 0-based index in 0..127, or a query.
     assert validate_command("media.play", {}, dev)["params"] == {"index": 0}
     assert validate_command("media.play", {"index": 5}, dev)["params"] == {"index": 5}
     assert validate_command("media.play", {"index": 127}, dev)["params"] == {"index": 127}
+    assert validate_command("media.play", {"query": " 周杰伦 晴天 "}, dev)["params"] == {
+        "query": "周杰伦 晴天"
+    }
+    assert validate_command("app.open_book", {"query": " 三体 "}, dev)["params"] == {
+        "query": "三体"
+    }
+    assert "app.open_book" in tool_registry.TOOLS
+    assert control_protocol.CommandErrorCode.NOT_FOUND.value == "NOT_FOUND"
+    assert tool_registry.NOT_FOUND == "NOT_FOUND"
     for bad in (
         {"index": -1},
         {"index": 128},
@@ -372,10 +470,31 @@ def test_tool_registry_strict_schema_and_allowlist(tmp_path):
         {"index": 1.0},
         {"index": 1, "page": 2},
         {"count": 1},
+        {"index": 1, "query": "晴天"},
+        {"query": ""},
+        {"query": "   "},
+        {"query": 5},
+        {"query": "a\nb"},
+        {"query": "x" * 81},
+        {"query": "😀" * 64},
+        {"query": "晴天", "extra": 1},
     ):
         with pytest.raises(ToolError) as exc:
             validate_command("media.play", bad, dev)
-        assert exc.value.code == "INVALID_PARAMS"
+        assert exc.value.code == "INVALID_PARAMS", bad
+    for bad in (
+        {},
+        {"query": ""},
+        {"query": "   "},
+        {"query": 1},
+        {"query": "a\tb"},
+        {"query": "x" * 81},
+        {"query": "三体", "index": 1},
+        {"query": "三体", "page": 1},
+    ):
+        with pytest.raises(ToolError) as exc:
+            validate_command("app.open_book", bad, dev)
+        assert exc.value.code == "INVALID_PARAMS", bad
     store.close()
 
 

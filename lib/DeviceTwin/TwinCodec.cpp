@@ -281,12 +281,13 @@ enum FieldId : uint8_t {
   F_Key,
   F_Value,
   F_Category,
+  F_Query,
   F_FieldCount
 };
 
 bool isParamField(FieldId f) {
   return f == F_Count || f == F_Page || f == F_Index || f == F_Target || f == F_Item || f == F_Key ||
-         f == F_Value || f == F_Category;
+         f == F_Value || f == F_Category || f == F_Query;
 }
 
 enum class FrameTag : uint8_t { RootObject, ParamsObject, Other };
@@ -327,6 +328,7 @@ struct ParseCtx {
   ParamValue key{};
   ParamValue value{};
   ParamValue category{};
+  ParamValue query{};
 
   StackFrame stack[40] = {};
   int depth = 0;
@@ -364,6 +366,7 @@ FieldId lookupParamKey(const char* key) {
   if (std::strcmp(key, "key") == 0) return F_Key;
   if (std::strcmp(key, "value") == 0) return F_Value;
   if (std::strcmp(key, "category") == 0) return F_Category;
+  if (std::strcmp(key, "query") == 0) return F_Query;
   return F_None;
 }
 
@@ -406,6 +409,8 @@ StrRef stringRef(ParseCtx& c, FieldId f) {
       return {c.out->request.valueString, sizeof(c.out->request.valueString)};
     case F_Category:
       return {c.out->request.categoryValue, sizeof(c.out->request.categoryValue)};
+    case F_Query:
+      return {c.out->request.queryValue, sizeof(c.out->request.queryValue)};
     default:
       return {};
   }
@@ -474,6 +479,8 @@ ParamValue& paramSlot(ParseCtx& c, FieldId f) {
       return c.key;
     case F_Category:
       return c.category;
+    case F_Query:
+      return c.query;
     default:
       return c.value;
   }
@@ -759,7 +766,7 @@ bool parseCommandRequest(ParseCtx& c, RelayFrame& out) {
   out.request.paramsMalformed = c.paramsMalformedSeen;
   out.request.paramsHasUnknownKey = c.paramsHasUnknownKey;
   out.request.paramsOverflow = c.overflow[F_Target] || c.overflow[F_Item] || c.overflow[F_Key] ||
-                               c.overflow[F_Value] || c.overflow[F_Category];
+                               c.overflow[F_Value] || c.overflow[F_Category] || c.overflow[F_Query];
   out.request.count = c.count;
   out.request.page = c.page;
   out.request.index = c.index;
@@ -768,6 +775,7 @@ bool parseCommandRequest(ParseCtx& c, RelayFrame& out) {
   out.request.key = c.key;
   out.request.value = c.value;
   out.request.category = c.category;
+  out.request.query = c.query;
   out.request.hasUnknownField = c.unknownField;
   return true;
 }
@@ -860,6 +868,7 @@ Action parseAction(const char* action) {
   if (std::strcmp(action, "media.play") == 0) return Action::MediaPlay;
   if (std::strcmp(action, "app.open_calendar") == 0) return Action::OpenCalendar;
   if (std::strcmp(action, "app.go_home") == 0) return Action::GoHome;
+  if (std::strcmp(action, "app.open_book") == 0) return Action::OpenBook;
   if (std::strcmp(action, "ui.list") == 0) return Action::UiList;
   if (std::strcmp(action, "ui.open") == 0) return Action::UiOpen;
   if (std::strcmp(action, "ui.select") == 0) return Action::UiSelect;
@@ -890,6 +899,8 @@ const char* actionName(Action action) {
       return "app.open_calendar";
     case Action::GoHome:
       return "app.go_home";
+    case Action::OpenBook:
+      return "app.open_book";
     case Action::OpenApp:
       return "app.open";
     case Action::ReaderMenu:
@@ -1163,6 +1174,16 @@ size_t buildCommandResult(char* out, size_t cap, const char* deviceId, const cha
     sep();
     w.key("track_count");
     w.num(result.trackCount);
+  }
+  if (result.hasBookTitle) {
+    sep();
+    w.key("book_title");
+    w.quoted(result.bookTitle);
+  }
+  if (result.hasQuery) {
+    sep();
+    w.key("query");
+    w.quoted(result.query);
   }
   if (result.hasCustomResult && result.customResult[0] != '\0') {
     sep();
