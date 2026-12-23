@@ -56,7 +56,6 @@ class Service {
  private:
   static void executorSink(void* ctx, const char* data, size_t len);
   bool sendFrame(const char* data, size_t len);
-  void enqueueFrame(const RelayFrame& frame);
   void drainInbound(int64_t nowMs);
   void refreshState();
   void publishState(int64_t nowMs);

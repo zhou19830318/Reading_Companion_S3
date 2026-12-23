@@ -330,7 +330,9 @@ struct ParseCtx {
   ParamValue category{};
   ParamValue query{};
 
-  StackFrame stack[40] = {};
+  // The control protocol nests at most root + params; 8 levels is plenty and
+  // saves ~1.3 KB of loopTask stack in parseRelayFrame() on the 16 KB C61.
+  StackFrame stack[8] = {};
   int depth = 0;
 
   StackFrame* top() { return depth > 0 ? &stack[depth - 1] : nullptr; }

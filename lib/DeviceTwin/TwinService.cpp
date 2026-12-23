@@ -43,23 +43,21 @@ void Service::sendProtocolError(const char* code, const char* message) {
 }
 
 void Service::onTextFrame(const char* data, size_t len) {
-  RelayFrame frame{};
-  const bool ok = parseRelayFrame(data, len, frame);
-  if (!ok) {
-    frame.kind = RelayFrameKind::Invalid;
-    if (frame.errorCode[0] == '\0') copyAscii(frame.errorCode, sizeof(frame.errorCode), "BAD_PROTOCOL");
-  }
-  enqueueFrame(frame);
-}
-
-void Service::enqueueFrame(const RelayFrame& frame) {
   if (inboundCount_ >= kInboundQueueSize) {
     inboundOverflow_ = true;
     ++droppedFrames_;
     return;
   }
+  // Parse straight into the queue slot. RelayFrame is 2.3 KB and this callback
+  // runs deep in the main loop's WebSocketsClient dispatch; a local copy here
+  // overflowed the C61 loopTask stack (16 KB) when a twin command arrived.
   const uint8_t tail = static_cast<uint8_t>((inboundHead_ + inboundCount_) % kInboundQueueSize);
-  inbound_[tail] = frame;
+  RelayFrame& frame = inbound_[tail];
+  const bool ok = parseRelayFrame(data, len, frame);
+  if (!ok) {
+    frame.kind = RelayFrameKind::Invalid;
+    if (frame.errorCode[0] == '\0') copyAscii(frame.errorCode, sizeof(frame.errorCode), "BAD_PROTOCOL");
+  }
   ++inboundCount_;
 }
 
@@ -75,10 +73,14 @@ void Service::refreshState() {
 void Service::drainInbound(int64_t nowMs) {
   const bool connected = transport_ != nullptr && transport_->connected() && host_ != nullptr;
   while (inboundCount_ > 0) {
-    RelayFrame frame = inbound_[inboundHead_];
+    const uint8_t slot = inboundHead_;
     inboundHead_ = static_cast<uint8_t>((inboundHead_ + 1) % kInboundQueueSize);
     --inboundCount_;
     if (!connected) continue;
+    // Use the queued slot directly instead of copying the 2.3 KB frame onto
+    // the loopTask stack. The queue only changes on the main loop, and this
+    // slot is free again after the switch returns.
+    const RelayFrame& frame = inbound_[slot];
     switch (frame.kind) {
       case RelayFrameKind::CommandRequest:
         executor_.submit(frame.request, nowMs, nowMs, state_, *host_);

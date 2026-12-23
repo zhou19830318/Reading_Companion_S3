@@ -1051,7 +1051,8 @@ void TwinExecutor::submit(const CommandRequestMsg& request, int64_t receivedAtMs
     return;
   }
 
-  CommandJob job{};
+  CommandJob& job = jobScratch_;
+  job = CommandJob{};
   copyAscii(job.commandId, sizeof(job.commandId), request.commandId);
   copyAscii(job.taskId, sizeof(job.taskId), request.taskId);
   job.signature = signature;
@@ -1085,7 +1086,8 @@ void TwinExecutor::submit(const CommandRequestMsg& request, int64_t receivedAtMs
     }
     sendAccepted(job, state.version());
     if (host.twinStopPlayback()) hostTouched_ = true;
-    CommandResultSummary summary{};
+    CommandResultSummary& summary = summaryScratch_;
+    summary = CommandResultSummary{};
     updateCacheTerminal(job, "succeeded", "", "", state.version(), state.version(), &summary);
     sendResult(job.commandId, job.taskId, "succeeded", state.version(), state.version(), summary, "", "");
     return;
@@ -1119,7 +1121,8 @@ void TwinExecutor::submit(const CommandRequestMsg& request, int64_t receivedAtMs
       failAcceptedJob(job, kErrNotAvailable, "device cannot open that screen now", nowMs, state);
       return;
     }
-    CommandResultSummary summary{};
+    CommandResultSummary& summary = summaryScratch_;
+    summary = CommandResultSummary{};
     updateCacheTerminal(job, "succeeded", "", "", state.version(), state.version(), &summary);
     sendResult(job.commandId, job.taskId, "succeeded", state.version(), state.version(), summary, "", "");
     return;
@@ -1141,7 +1144,8 @@ void TwinExecutor::submit(const CommandRequestMsg& request, int64_t receivedAtMs
     sendAccepted(job, state.version());
     BookOpenInfo info{};
     const BookOpenStatus status = host.twinOpenBook(job.query, info);
-    CommandResultSummary summary{};
+    CommandResultSummary& summary = summaryScratch_;
+    summary = CommandResultSummary{};
     summary.hasQuery = true;
     copyUtf8(summary.query, sizeof(summary.query), job.query);
     if (info.bookTitle[0] != '\0') {
@@ -1181,7 +1185,8 @@ void TwinExecutor::submit(const CommandRequestMsg& request, int64_t receivedAtMs
     info.trackIndex = job.hasQuery ? -1 : job.mediaIndex;
     const MediaPlayStatus status =
         job.hasQuery ? host.twinMediaPlayQuery(job.query, info) : host.twinMediaPlay(job.mediaIndex, info);
-    CommandResultSummary summary{};
+    CommandResultSummary& summary = summaryScratch_;
+    summary = CommandResultSummary{};
     if (job.hasQuery) {
       summary.hasQuery = true;
       copyUtf8(summary.query, sizeof(summary.query), job.query);
@@ -1235,7 +1240,8 @@ void TwinExecutor::submit(const CommandRequestMsg& request, int64_t receivedAtMs
       ce->acceptedVersion = state.version();
     }
     sendAccepted(job, state.version());
-    CommandResultSummary summary{};
+    CommandResultSummary& summary = summaryScratch_;
+    summary = CommandResultSummary{};
     resultSummaryFromState(state.data(), summary);
     updateCacheTerminal(job, "succeeded", "", "", state.version(), state.version(), &summary);
     sendResult(job.commandId, job.taskId, "succeeded", state.version(), state.version(), summary, "", "");
@@ -1249,14 +1255,16 @@ void TwinExecutor::submit(const CommandRequestMsg& request, int64_t receivedAtMs
       preemptAll("ui_override", nowMs, state, host);
     }
     beginSyncCommand(job, state);
-    CommandResultSummary summary{};
+    CommandResultSummary& summary = summaryScratch_;
+    summary = CommandResultSummary{};
     const char* errCode = nullptr;
     const char* errMsg = nullptr;
     bool ok = false;
     bool payloadError = false;
 
     if (job.action == Action::UiList) {
-      UiListPage page{};
+      UiListPage& page = uiPageScratch_;
+      page = UiListPage{};
       page.page = static_cast<int32_t>(job.page);
       page.count = static_cast<int32_t>(job.count);
       const UiActionStatus st = host.twinUiList(static_cast<int32_t>(job.page), static_cast<int32_t>(job.count), page);
@@ -1292,7 +1300,8 @@ void TwinExecutor::submit(const CommandRequestMsg& request, int64_t receivedAtMs
         errMsg = errorMessageForUiStatus(st);
       }
     } else if (job.action == Action::SettingsList) {
-      SettingListPage page{};
+      SettingListPage& page = settingPageScratch_;
+      page = SettingListPage{};
       page.page = static_cast<int32_t>(job.page);
       page.count = static_cast<int32_t>(job.count);
       const SettingStatus st =
@@ -1308,7 +1317,8 @@ void TwinExecutor::submit(const CommandRequestMsg& request, int64_t receivedAtMs
         errMsg = errorMessageForSettingStatus(st);
       }
     } else if (job.action == Action::SettingsGet) {
-      SettingDetailInfo detail{};
+      SettingDetailInfo& detail = settingDetailScratch_;
+      detail = SettingDetailInfo{};
       const SettingStatus st = host.twinSettingsGet(job.key, detail);
       if (st == SettingStatus::Ok) {
         if (buildSettingDetailResult(detail, false, false, summary)) {
@@ -1326,7 +1336,8 @@ void TwinExecutor::submit(const CommandRequestMsg& request, int64_t receivedAtMs
       ref.intValue = job.value.intValue;
       ref.boolValue = job.value.type == ParamValue::Type::Bool && job.value.intValue != 0;
       ref.stringValue = job.valueString;
-      SettingDetailInfo detail{};
+      SettingDetailInfo& detail = settingDetailScratch_;
+      detail = SettingDetailInfo{};
       bool changed = false;
       const SettingStatus st = host.twinSettingsSet(job.key, ref, detail, changed);
       if (st == SettingStatus::Ok) {
@@ -1378,7 +1389,7 @@ void TwinExecutor::submit(const CommandRequestMsg& request, int64_t receivedAtMs
 void TwinExecutor::failAcceptedJob(const CommandJob& job, const char* errorCode, const char* errorMessage,
                                    int64_t nowMs, TwinState& state) {
   (void)nowMs;
-  CommandResultSummary empty{};
+  const CommandResultSummary& empty = emptySummaryScratch_;
   updateCacheTerminal(job, "failed", errorCode, errorMessage, job.acceptedStateVersion, state.version(), &empty);
   sendResult(job.commandId, job.taskId, "failed", job.acceptedStateVersion, state.version(), empty, errorCode,
              errorMessage);
@@ -1413,7 +1424,7 @@ void TwinExecutor::preemptAll(const char* reason, int64_t nowMs, TwinState& stat
     activeJob_ = CommandJob{};
     activeReq_ = NavigationRequest{};
     activeBookId_[0] = '\0';
-    CommandResultSummary empty{};
+    const CommandResultSummary& empty = emptySummaryScratch_;
     updateCacheTerminal(job, "cancelled", kErrCancelled, reason, activeStartedVersion_, state.version(), &empty);
     sendResult(job.commandId, job.taskId, "cancelled", activeStartedVersion_, state.version(), empty, kErrCancelled,
                reason);
@@ -1422,7 +1433,7 @@ void TwinExecutor::preemptAll(const char* reason, int64_t nowMs, TwinState& stat
     const CommandJob job = queue_[0];
     for (uint8_t i = 1; i < queueCount_; ++i) queue_[i - 1] = queue_[i];
     --queueCount_;
-    CommandResultSummary empty{};
+    const CommandResultSummary& empty = emptySummaryScratch_;
     updateCacheTerminal(job, "cancelled", kErrCancelled, reason, job.acceptedStateVersion, state.version(), &empty);
     sendResult(job.commandId, job.taskId, "cancelled", job.acceptedStateVersion, state.version(), empty, kErrCancelled,
                reason);
@@ -1432,7 +1443,7 @@ void TwinExecutor::preemptAll(const char* reason, int64_t nowMs, TwinState& stat
 void TwinExecutor::cancelJob(const CommandJob& job, const char* reason, int64_t nowMs, TwinState& state,
                              bool wasActive) {
   (void)nowMs;
-  CommandResultSummary empty{};
+  const CommandResultSummary& empty = emptySummaryScratch_;
   const int64_t started = wasActive ? activeStartedVersion_ : job.acceptedStateVersion;
   if (wasActive) {
     active_ = false;
@@ -1530,29 +1541,30 @@ bool TwinExecutor::poll(int64_t nowMs, TwinState& state, TwinHost& host) {
     const bool bookOk = activeBookId_[0] == '\0' || same(activeBookId_, data.reader.bookId);
     const bool pageOk = data.reader.pageIndex > 0 && data.reader.pageCount > 0;
     if (!screenOk || !bookOk || !pageOk) {
-      CommandResultSummary empty{};
+      const CommandResultSummary& empty = emptySummaryScratch_;
       finishActive("failed", kErrNotAvailable, "reader context changed while navigating", empty, nowMs, state, host,
                    true);
     } else if (nowMs > activeJob_.deadlineMs) {
-      CommandResultSummary empty{};
+      const CommandResultSummary& empty = emptySummaryScratch_;
       finishActive("failed", kErrCommandExpired, "command TTL expired during execution", empty, nowMs, state, host,
                    true);
     } else {
       const uint32_t settled = host.twinSettledFrames();
       const NavigationPoll np = host.twinPollNavigation(activeReq_, settled);
       if (np == NavigationPoll::Failed) {
-        CommandResultSummary empty{};
+        const CommandResultSummary& empty = emptySummaryScratch_;
         finishActive("failed", kErrInternal, "navigation failed", empty, nowMs, state, host, true);
       } else if (np == NavigationPoll::Cancelled) {
-        CommandResultSummary empty{};
+        const CommandResultSummary& empty = emptySummaryScratch_;
         finishActive("cancelled", kErrCancelled, "navigation cancelled", empty, nowMs, state, host, true);
       } else if (np == NavigationPoll::Settled) {
         if (settled > activeStartSettledFrames_) {
           if (state.data().reader.pageIndex != activeReq_.targetPage) {
-            CommandResultSummary empty{};
+            const CommandResultSummary& empty = emptySummaryScratch_;
             finishActive("failed", kErrInternal, "target page verification failed", empty, nowMs, state, host, true);
           } else {
-            CommandResultSummary summary{};
+            CommandResultSummary& summary = summaryScratch_;
+            summary = CommandResultSummary{};
             resultSummaryFromState(state.data(), summary);
             finishActive("succeeded", "", "", summary, nowMs, state, host, false);
           }

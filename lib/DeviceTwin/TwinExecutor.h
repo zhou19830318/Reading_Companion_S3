@@ -130,6 +130,17 @@ class TwinExecutor {
   OutboundSink sink_{};
   char txBuf_[4096] = {};
 
+  // Scratch storage for the large result/job/page structs used by submit() and
+  // poll(). They total ~8 KB together and run inside the main loop's twin/WS
+  // path; keeping them in the executor object (Service is allocated in PSRAM)
+  // avoids overflowing the 16 KB C61 loopTask stack.
+  CommandJob jobScratch_{};
+  CommandResultSummary summaryScratch_{};
+  CommandResultSummary emptySummaryScratch_{};
+  UiListPage uiPageScratch_{};
+  SettingListPage settingPageScratch_{};
+  SettingDetailInfo settingDetailScratch_{};
+
   CommandJob queue_[kQueueSize] = {};
   uint8_t queueCount_ = 0;
 
