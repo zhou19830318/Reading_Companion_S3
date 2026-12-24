@@ -49,9 +49,31 @@ def test_author_and_dropped_particle(text, path):
     assert opened(text) == [path]
 
 
-@pytest.mark.parametrize("text", ["继续阅读", "接着上次看", "打开刚才那本书。", "打开上次看的书"])
+@pytest.mark.parametrize("text", ["继续阅读", "接着上次看", "打开刚才那本书。", "打开上次看的书", "打开上次看的书😔"])
 def test_recent_references(text):
     assert opened(text) == ["@recent"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["打开三体😔", "帮我打开三体😊", "三体😔"],
+)
+def test_asr_emotion_symbols_do_not_break_book_matching(text):
+    assert opened(text) == ["/books/三体.epub"]
+
+
+@pytest.mark.parametrize(
+    "text,query",
+    [
+        ("播放邓紫棋的泡沫😔", "邓紫棋的泡沫"),
+        ("播放 mp 三邓紫棋的泡沫😔", "邓紫棋的泡沫"),
+        ("播放mp3邓紫棋的泡沫", "邓紫棋的泡沫"),
+    ],
+)
+def test_media_query_drops_asr_emoji_and_mp3_noise(text, query):
+    plan = parse_voice_plan(text)
+    assert plan is not None
+    assert [(step.action, step.params) for step in plan] == [("media.play", {"query": query})]
 
 
 @pytest.mark.parametrize("text", ["看天气", "今天天气怎么样", "打开设置。", "下一页", "这本书讲了什么"])

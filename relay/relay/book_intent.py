@@ -17,6 +17,7 @@ from typing import Callable
 
 from pypinyin import lazy_pinyin
 
+from .transcript import sanitize_transcript
 from .voice_commands import VoiceCommand
 
 RECENT = "@recent"
@@ -75,7 +76,7 @@ def book_label(query: str) -> str:
 
 
 def clean_utterance(text: str) -> str:
-    said = text.strip().rstrip(_PUNCT)
+    said = sanitize_transcript(text).rstrip(_PUNCT)
     said = _LEADING.sub("", said)
     return _TRAILING.sub("", said).strip(_PUNCT)
 

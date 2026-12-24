@@ -12,6 +12,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from .transcript import sanitize_transcript
+
 MAX_COMMAND_CHARS = 32
 
 _STOP = {
@@ -1168,8 +1170,14 @@ def _valid_query_text(text: str, *, quoted: bool = False) -> str | None:
     return query
 
 
+# SenseVoice may insert "mp3"/"mp 三" before the song title; it is media-type
+# noise, not part of the artist/title the music library stores.
+_MEDIA_ASR_PREFIX_RE = re.compile(r"^(?:m\s*p\s*[3三])\s*[，,、:：\-]?\s*", re.IGNORECASE)
+
+
 def _clean_media_query(text: str) -> str | None:
     query = text.strip().strip(" \t\"'“”‘’《》〈〉「」『』")
+    query = _MEDIA_ASR_PREFIX_RE.sub("", query).strip()
     for particle in _TRAILING_PARTICLES:
         if query.endswith(particle) and len(query) > 1:
             query = query[: -len(particle)].strip()
@@ -1323,7 +1331,7 @@ def _match_goal_query(raw: str) -> VoiceCommand | None:
 def parse_voice_command(text: str) -> VoiceCommand | None:
     if not isinstance(text, str):
         return None
-    raw = text.strip()
+    raw = sanitize_transcript(text)
     if not raw or len(raw) > MAX_COMMAND_CHARS:
         return None
     # Do not strip a sign or decimal point and silently turn an invalid value
@@ -1363,8 +1371,8 @@ def parse_voice_plan(text: str) -> list[VoiceCommand] | None:
     part is not a complete fast-path command, None is returned."""
     if not isinstance(text, str):
         return None
-    # ASR 默认带标点：句末标点不属于命令，也不能进书名/歌名。
-    raw = text.strip().rstrip("。！？!?.，,、～~ ")
+    # ASR 默认带标点和表情符号：句末标点/表情不属于命令，也不能进书名/歌名。
+    raw = sanitize_transcript(text).rstrip("。！？!?.，,、～~ ")
     if not raw or len(raw) > MAX_COMMAND_CHARS * MAX_PLAN_STEPS:
         return None
     single = parse_voice_command(raw)

@@ -30,6 +30,7 @@ from .config import Settings
 from .providers import make_llm_provider
 from .providers.base import LlmProvider, ProviderError
 from .tool_registry import ToolError
+from .transcript import sanitize_transcript
 from .voice_commands import (
     VoiceCommand,
     _SELECT_LABEL_IDS,
@@ -888,7 +889,7 @@ class LlmIntentRouter:
     ) -> IntentDecision | None:
         if not self.enabled or not isinstance(text, str):
             return None
-        raw_text = text.strip()
+        raw_text = sanitize_transcript(text)
         if not raw_text or len(raw_text) > self.settings.intent_router_max_chars:
             return None
         if parse_voice_plan(raw_text) is not None:

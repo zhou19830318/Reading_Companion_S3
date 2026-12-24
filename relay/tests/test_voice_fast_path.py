@@ -151,3 +151,25 @@ def test_asr_trailing_punctuation_does_not_break_book_fast_path(text):
     plan = parse_voice_plan(text)
     assert plan is not None
     assert [(c.action, c.params) for c in plan] == [("app.open_book", {"query": "三体"})]
+
+
+@pytest.mark.asyncio
+async def test_asr_emoji_is_stripped_before_handler_and_device_display():
+    async def handler(device_id: str, text: str) -> str:
+        return "已打开。"
+
+    h = Harness(handler=handler, asr_text="打开上次看的书😔")
+    await h.run_session()
+    assert h.calls == [("debug-client", "打开上次看的书")]
+    final = next(f for f in h.frames if f["type"] == "asr.final")
+    assert final["text"] == "打开上次看的书"
+
+
+def test_transcript_sanitizer_removes_sensevoice_decorations():
+    from relay.transcript import sanitize_transcript
+
+    assert sanitize_transcript("打开上次看的书😔") == "打开上次看的书"
+    assert sanitize_transcript("播放邓紫棋的泡沫🎼😊") == "播放邓紫棋的泡沫"
+    assert sanitize_transcript("看天气") == "看天气"
+    assert sanitize_transcript("  <|zh|>你好  世界 😊 ") == "你好 世界"
+    assert sanitize_transcript(None) == ""

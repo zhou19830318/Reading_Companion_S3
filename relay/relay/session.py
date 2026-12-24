@@ -22,6 +22,7 @@ from typing import Awaitable, Callable
 from . import metrics, protocol
 from . import retrieval as retrieval_service
 from .config import Settings
+from .transcript import sanitize_transcript
 from .protocol import (
     AudioParams,
     AudioStart,
@@ -413,10 +414,11 @@ class VoiceSession:
         if self.state in TERMINAL_STATES:
             return
         self.seq += 1
+        text = sanitize_transcript(result.text)
         if result.is_final:
             self.marks.mark("t5")
-            if result.text:
-                combined = _join_transcript(self._transcript or "", result.text)
+            if text:
+                combined = _join_transcript(self._transcript or "", text)
                 cap = MAX_MEETING_TRANSCRIPT_CHARS if self.mode == "meeting" else MAX_TRANSCRIPT_CHARS
                 if len(combined) > cap:
                     combined = combined[:cap]
@@ -430,7 +432,7 @@ class VoiceSession:
                 # it verbatim). A meeting runs for an hour and the device event
                 # buffer is 512 bytes, so meeting mode sends only the new
                 # sentence; the device appends it to its own transcript.
-                text_out = result.text if self.mode == "meeting" else self._transcript
+                text_out = text if self.mode == "meeting" else self._transcript
                 self._send(
                     protocol.asr_final(self.request_id, self.session_id, text_out, self.seq)
                 )
@@ -445,7 +447,7 @@ class VoiceSession:
                 )
         else:
             self.marks.mark("t4")
-            self._send(protocol.asr_partial(self.request_id, self.session_id, result.text, self.seq))
+            self._send(protocol.asr_partial(self.request_id, self.session_id, text, self.seq))
 
     def _start_llm(self, meeting: bool = False) -> None:
         if self.state in TERMINAL_STATES:

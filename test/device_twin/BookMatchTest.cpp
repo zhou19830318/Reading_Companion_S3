@@ -24,3 +24,9 @@ TEST(BookMatch, NoByteLevelOrOneCharacterFalsePositives) {
   EXPECT_EQ(r("上次看的书第1章", "1"), kNoMatch);
   EXPECT_EQ(r("西游记", "红楼梦"), kNoMatch);
 }
+
+TEST(BookMatch, MusicQueriesIgnoreAsrEmojiAndArtistPrefixes) {
+  EXPECT_LT(r("邓紫棋的泡沫😔", "G.E.M. 邓紫棋 - 泡沫"), r("邓紫棋的泡沫😔", "天气之子"));
+  EXPECT_LT(r("泡沫😔", "邓紫棋 - 泡沫"), r("泡沫😔", "泡沫 (Live)"));
+  EXPECT_LT(r("邓紫棋的泡沫", "G.E.M. 邓紫棋 - 泡沫"), r("邓紫棋的泡沫", "泡沫 (Live)"));
+}

@@ -24,6 +24,7 @@ from typing import Any, Awaitable, Callable
 from . import control_protocol, tool_registry
 from .book_intent import Book, BookIntent, book_label
 from .config import Settings
+from .transcript import sanitize_transcript
 from .intent_router import IntentDecision, LlmIntentRouter
 from .control_protocol import (
     CatalogChunk,
@@ -757,6 +758,7 @@ class TwinService:
         第 5 页"). Each step is a strictly validated twin command that waits for
         the device's own result before the next step starts. The reply is built
         from those real results, never from the transcript alone."""
+        text = sanitize_transcript(text)
         books = self._catalog(device_id)
         plan = parse_voice_plan(text)
         # Book requests are resolved against the real catalog before any LLM call.
