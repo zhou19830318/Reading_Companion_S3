@@ -10,8 +10,9 @@ namespace BookMatch {
 constexpr int kNoMatch = 1 << 30;
 
 // UTF-8 -> comparable code points: ASCII and full-width letters/digits are
-// lowercased; punctuation (ASCII, CJK, full-width) and the particle "的" are
-// dropped. Matching on code points (not bytes) avoids false subsequence hits.
+// lowercased; punctuation (ASCII, CJK, full-width), emoji/symbols and the
+// particle "的" are dropped. Matching on code points (not bytes) avoids false
+// subsequence hits.
 inline std::u32string normalize(std::string_view text) {
   std::u32string out;
   out.reserve(text.size());
@@ -34,8 +35,10 @@ inline std::u32string normalize(std::string_view text) {
     if (cp < 0x80) {
       if (cp >= U'A' && cp <= U'Z') cp += 32;
       if (!((cp >= U'a' && cp <= U'z') || (cp >= U'0' && cp <= U'9'))) continue;
-    } else if ((cp >= 0x00A0 && cp <= 0x00BF) || (cp >= 0x2000 && cp <= 0x206F) || (cp >= 0x3000 && cp <= 0x303F) ||
-               (cp >= 0xFE10 && cp <= 0xFE6F) || (cp >= 0xFF00 && cp <= 0xFF65) || cp == 0x7684) {
+    } else if ((cp >= 0x00A0 && cp <= 0x00BF) || (cp >= 0x2000 && cp <= 0x206F) || (cp >= 0x2190 && cp <= 0x21FF) ||
+               (cp >= 0x2300 && cp <= 0x23FF) || (cp >= 0x2600 && cp <= 0x27BF) || (cp >= 0x2B00 && cp <= 0x2BFF) ||
+               (cp >= 0x3000 && cp <= 0x303F) || (cp >= 0xFE00 && cp <= 0xFE6F) || (cp >= 0xFF00 && cp <= 0xFF65) ||
+               (cp >= 0x1F000 && cp <= 0x1FAFF) || cp == 0x7684) {
       continue;
     }
     out.push_back(cp);
