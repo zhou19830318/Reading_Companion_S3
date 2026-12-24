@@ -14,6 +14,8 @@ charset-normalizer>=3.0,<4
 python-json-logger>=2.0,<4.0
 prometheus-client>=0.20,<1.0
 orjson>=3.10,<4.0
+# Homophone-tolerant book title matching for voice commands.
+pypinyin>=0.50,<1.0
 pillow>=10,<13
 # Text-to-speech for the reader's read-aloud mode and card pronunciation.
 # miniaudio ships a bundled MP3 decoder, so no system ffmpeg is needed.

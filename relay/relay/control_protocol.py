@@ -344,7 +344,26 @@ class RelayToDeviceAck(_Versioned):
     message: str = Field("", max_length=256)
 
 
+class CatalogBook(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    path: str = Field(..., min_length=2, max_length=256)
+    title: str = Field("", max_length=256)
+    author: str = Field("", max_length=128)
+
+
+class CatalogChunk(_Versioned):
+    """A slice of the device's local book list (committed once complete)."""
+
+    type: Literal["catalog.chunk"]
+    device_id: str = Field("", max_length=128)
+    offset: StrictInt = Field(..., ge=0, le=5000)
+    total: StrictInt = Field(..., ge=0, le=5000)
+    books: list[CatalogBook] = Field(default_factory=list, max_length=100)
+
+
 DEVICE_EVENTS: dict[str, type[BaseModel]] = {
+    "catalog.chunk": CatalogChunk,
     "state.snapshot": StateSnapshot,
     "state.delta": StateDelta,
     "state.heartbeat": StateHeartbeat,

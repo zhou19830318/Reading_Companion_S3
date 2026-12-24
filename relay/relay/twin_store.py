@@ -92,6 +92,11 @@ CREATE TABLE IF NOT EXISTS commands (
 );
 CREATE INDEX IF NOT EXISTS idx_commands_device_created
   ON commands(device_id, created_at DESC);
+CREATE TABLE IF NOT EXISTS book_catalog (
+    device_id TEXT PRIMARY KEY,
+    books_json TEXT NOT NULL,
+    updated_at REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS audit_log (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   ts REAL NOT NULL,
@@ -668,6 +673,23 @@ class TwinStore:
                 (device_id,),
             ).fetchall()
             return [self._row_command(r) for r in rows if r is not None]  # type: ignore[misc]
+
+    # ---------------------------------------------------------- book catalog
+    def save_catalog(self, device_id: str, books: list[dict[str, str]]) -> None:
+        with self._lock:
+            self.conn.execute(
+                "INSERT INTO book_catalog(device_id, books_json, updated_at) VALUES (?, ?, ?) "
+                "ON CONFLICT(device_id) DO UPDATE SET books_json=excluded.books_json, updated_at=excluded.updated_at",
+                (device_id, orjson.dumps(books).decode(), time.time()),
+            )
+            self.conn.commit()
+
+    def get_catalog(self, device_id: str) -> list[dict[str, str]]:
+        with self._lock:
+            row = self.conn.execute(
+                "SELECT books_json FROM book_catalog WHERE device_id = ?", (device_id,)
+            ).fetchone()
+        return orjson.loads(row["books_json"]) if row else []
 
     # ----------------------------------------------------------------- audit
     def audit(self, event: str, **kwargs: Any) -> None:

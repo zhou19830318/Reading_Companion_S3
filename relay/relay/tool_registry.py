@@ -135,7 +135,13 @@ def _validate_open_book(params: dict[str, Any]) -> dict[str, Any]:
     _require_only(params, {"query"})
     if "query" not in params:
         raise ToolError(INVALID_PARAMS, "query is required")
-    return {"query": _validate_query_text(params["query"], "query")}
+    query = params["query"]
+    # A catalog path is longer than a spoken title; the firmware takes 256 bytes.
+    if isinstance(query, str) and query.startswith("/"):
+        if len(query.encode("utf-8", "replace")) > 255 or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in query):
+            raise ToolError(INVALID_PARAMS, "query is not a valid book path")
+        return {"query": query}
+    return {"query": _validate_query_text(query, "query")}
 
 
 # ── ui.* / settings.* (firmware digital-twin control-plane extension) ──────

@@ -885,3 +885,27 @@ async def test_voice_fast_path_unmatched_returns_none(tmp_path):
 
 def test_control_builder_roundtrips_v2_error_code():
     assert control_protocol.CONTROL_PROTOCOL_VERSION == 2
+
+
+@pytest.mark.asyncio
+async def test_voice_open_book_uses_uploaded_catalog_path_without_llm(tmp_path):
+    svc, store, ws, conn = await setup(tmp_path)
+    try:
+        books = [{"path": "/books/三体.epub", "title": "三体", "author": ""}, {"path": "/b/活着.txt", "title": "活着"}]
+        await svc.handle_event("dev1", frame("catalog.chunk", offset=0, total=2, books=books[:1]))
+        assert store.get_catalog("dev1") == []  # committed only when complete
+        await svc.handle_event("dev1", frame("catalog.chunk", offset=1, total=2, books=books[1:]))
+        assert len(store.get_catalog("dev1")) == 2
+
+        task = asyncio.create_task(svc.handle_voice_transcript("dev1", "帮我打开山体。"))
+        req = await wait_frame(ws, "command.request")
+        assert req["action"] == "app.open_book"
+        assert req["params"] == {"query": "/books/三体.epub"}
+        await svc.handle_event(
+            "dev1",
+            frame("command.result", command_id=req["command_id"], status="succeeded",
+                  completed_state_version=2, result={"book_title": "三体"}),
+        )
+        assert await asyncio.wait_for(task, timeout=1) == "已打开《三体》。"
+    finally:
+        await cleanup(svc, store, conn)

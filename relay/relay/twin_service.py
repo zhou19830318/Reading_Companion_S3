@@ -22,9 +22,11 @@ import time
 from typing import Any, Awaitable, Callable
 
 from . import control_protocol, tool_registry
+from .book_intent import Book, BookIntent, book_label
 from .config import Settings
 from .intent_router import IntentDecision, LlmIntentRouter
 from .control_protocol import (
+    CatalogChunk,
     CommandAccepted,
     CommandErrorCode,
     CommandProgress,
@@ -150,6 +152,8 @@ class TwinService:
         self._waiters: dict[str, list[asyncio.Future[dict[str, Any]]]] = {}
         self._timeout_tasks: dict[str, asyncio.Task[None]] = {}
         self._shutting_down = False
+        self.book_intent = BookIntent()
+        self._catalog_staging: dict[str, list[dict[str, str]]] = {}
 
     # ------------------------------------------------------------ connections
     @property
@@ -210,7 +214,27 @@ class TwinService:
                 self._notify(updated)
 
     # --------------------------------------------------------------- event rx
+    def _stage_catalog(self, device_id: str, msg: CatalogChunk) -> dict[str, Any]:
+        if msg.device_id and msg.device_id != device_id:
+            raise TwinError(CommandErrorCode.DEVICE_NOT_ALLOWED.value, "event device_id does not match authenticated device")
+        staged = [] if msg.offset == 0 else self._catalog_staging.pop(device_id, [])
+        if len(staged) != msg.offset:  # a chunk went missing: wait for a restart
+            return {"accepted": False, "reason": "catalog_gap"}
+        staged += [book.model_dump() for book in msg.books]
+        if len(staged) >= msg.total:
+            self._catalog_staging.pop(device_id, None)
+            self.store.save_catalog(device_id, staged)
+            log.info("twin book catalog stored", extra={"deviceId": device_id, "books": len(staged)})
+        else:
+            self._catalog_staging[device_id] = staged
+        return {"accepted": True}
+
+    def _catalog(self, device_id: str) -> list[Book]:
+        return [Book(b["path"], b.get("title", ""), b.get("author", "")) for b in self.store.get_catalog(device_id)]
+
     async def handle_event(self, device_id: str, msg: Any) -> Any:
+        if isinstance(msg, CatalogChunk):
+            return self._stage_catalog(device_id, msg)
         if isinstance(msg, (StateSnapshot, StateDelta, StateHeartbeat, DeviceCapabilities)):
             msg_device = getattr(msg, "device_id", "")
             if msg_device and msg_device != device_id:
@@ -733,12 +757,21 @@ class TwinService:
         第 5 页"). Each step is a strictly validated twin command that waits for
         the device's own result before the next step starts. The reply is built
         from those real results, never from the transcript alone."""
+        books = self._catalog(device_id)
         plan = parse_voice_plan(text)
+        # Book requests are resolved against the real catalog before any LLM call.
+        outcome = self.book_intent.interpret(device_id, text, books, plan)
+        if outcome is not None:
+            if outcome.reply is not None:
+                return outcome.reply
+            plan = outcome.plan
         if not plan:
             # Exact phrase tables missed: let the LLM propose a structured plan
             # (or a clarification / plain chat), then validate every step in
             # the deterministic gate before touching the device.
-            decision = await self.intent_router.resolve(text, self.store.get_device(device_id))
+            decision = await self.intent_router.resolve(
+                text, self.store.get_device(device_id), book_titles=[b.title for b in books]
+            )
             if decision is None or decision.kind == "chat":
                 return None
             if decision.kind == "clarify":
@@ -746,6 +779,11 @@ class TwinService:
             if decision.kind != "control" or not decision.steps:
                 return None
             plan = list(decision.steps)
+            routed = self.book_intent.resolve_plan(device_id, plan, books)
+            if routed is not None:
+                if routed.reply is not None:
+                    return routed.reply
+                plan = routed.plan
         task_id = control_protocol.new_id()
         replies: list[str] = []
         previous: tuple[VoiceCommand, int, str, dict[str, Any] | None] | None = None
@@ -1118,7 +1156,7 @@ def _voice_action_text(cmd: VoiceCommand) -> str:
         return "调整设置"
     if cmd.action == "app.open_book":
         query = cmd.params.get("query")
-        return f"打开《{query}》" if isinstance(query, str) and query.strip() else "打开书籍"
+        return f"打开《{book_label(query)}》" if isinstance(query, str) and query.strip() else "打开书籍"
     if cmd.action == "media.play":
         query = cmd.params.get("query")
         return f"播放《{query}》" if isinstance(query, str) and query.strip() else "播放推荐歌曲"
@@ -1268,7 +1306,7 @@ def _voice_success_reply(
         title = result.get("book_title")
         if not (isinstance(title, str) and title.strip()):
             query = cmd.params.get("query")
-            title = query if isinstance(query, str) and query.strip() else None
+            title = book_label(query) if isinstance(query, str) and query.strip() else None
         if title is not None:
             return f"已打开《{title.strip()}》。"
         return "已打开书籍。"
