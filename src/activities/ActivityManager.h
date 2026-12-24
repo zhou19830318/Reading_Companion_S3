@@ -121,6 +121,9 @@ class ActivityManager : public DeviceTwin::TwinHost {
   void begin();
   void loop();
 
+  // True while a twin command waits for the Voice screen to close.
+  bool hasPendingTwinAction() const { return pendingTwinActionCount > 0; }
+
   // Will replace currentActivity and drop all activities on stack
   void replaceActivity(std::unique_ptr<Activity>&& newActivity);
 
@@ -249,6 +252,10 @@ class ActivityManager : public DeviceTwin::TwinHost {
   // While the Voice overlay sits on top, twin state and navigation refer to the
   // activity underneath it (the reader or whatever screen the user was on).
   Activity* twinNavTarget() const;
+  // Pops and executes the oldest deferred twin action.
+  void runNextPendingTwinAction();
+  // True when the oldest deferred action replaces the whole screen (open book, settings, ...).
+  bool nextTwinActionReplacesScreen() const;
   bool enqueueTwinAction(const char* action, int32_t mediaIndex = 0, const char* query = nullptr,
                          const char* path = nullptr);
   bool enqueueTwinUiAction(const char* action, const char* target, const char* item, int32_t index, bool hasItem,

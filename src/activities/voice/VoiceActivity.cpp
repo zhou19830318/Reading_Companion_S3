@@ -42,6 +42,7 @@ namespace ChatHistoryFormat = ChatLog::ChatHistoryFormat;
 #include "components/icons/voice.h"
 #include "fontIds.h"
 #include "util/BookIdentity.h"
+#include "util/UiSound.h"
 
 extern "C" void wakeWordAudioBegin() __attribute__((weak));
 extern "C" void wakeWordAudioEnd() __attribute__((weak));
@@ -858,6 +859,14 @@ void VoiceActivity::settleRelaySuccess() {
   // the next round re-creates and warms the client in warmRelay()/ensureRelay().
   relayClose();
   relay_.reset();
+  // The relay answers only after the device confirmed every command, so an
+  // "open ..." action is already queued here. Leave now and run it instead of
+  // speaking the reply first (that delayed the book by the whole TTS clip).
+  if (activityManager.hasPendingTwinAction()) {
+    UiSound::key();
+    finish();
+    return;
+  }
   requestUpdate();
   startTtsReply();
 }

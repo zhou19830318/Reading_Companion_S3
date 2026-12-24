@@ -145,6 +145,13 @@ void ActivityManager::loop() {
       if (stackActivities.empty()) {
         LOG_DBG("ACT", "No more activities on stack, going home");
         lock.unlock();  // goHome may acquire its own lock
+        // Voice was the root screen: open the requested target directly instead
+        // of painting Home first (one full e-ink refresh saved).
+        if (nextTwinActionReplacesScreen()) {
+          PreIndexer::getInstance().suspend();
+          runNextPendingTwinAction();
+          if (currentActivity) continue;
+        }
         goHome(returnToReview ? HomeMenuItem::REVIEW : HomeMenuItem::NONE);
         continue;  // Will launch goHome immediately
 
@@ -168,7 +175,9 @@ void ActivityManager::loop() {
         // inside the result handler): the refresh would starve the I2S ring
         // for its whole duration and drop that much audio (VoiceActivity's
         // Wi-Fi detour before a recording does exactly this without the gate).
-        if (pendingAction == PendingAction::None && !currentActivity->preventAutoUpdate()) {
+        // Also skip it when a deferred command is about to replace this screen.
+        if (pendingAction == PendingAction::None && !currentActivity->preventAutoUpdate() &&
+            !nextTwinActionReplacesScreen()) {
           requestUpdate();
         }
 
@@ -226,26 +235,7 @@ void ActivityManager::loop() {
   // pending, and the screen underneath is active again.
   if (!transitioned && pendingTwinActionCount > 0 && currentActivity != nullptr && currentActivity->name != "Voice" &&
       pendingAction == PendingAction::None && !pendingActivity) {
-    PendingTwinAction pending = pendingTwinActions[0];
-    for (size_t i = 1; i < pendingTwinActionCount; ++i) {
-      pendingTwinActions[i - 1] = pendingTwinActions[i];
-    }
-    --pendingTwinActionCount;
-    pendingTwinActions[pendingTwinActionCount] = PendingTwinAction{};
-    bool ok = false;
-    if (std::strcmp(pending.action, "ui.open") == 0) {
-      ok = applyUiOpenTargetNow(pending.target) == DeviceTwin::UiActionStatus::Ok;
-    } else if (std::strcmp(pending.action, "ui.select") == 0) {
-      ok = applyUiSelectNow(pending.item, pending.hasItem, pending.index, pending.hasIndex) ==
-           DeviceTwin::UiActionStatus::Ok;
-    } else if (std::strcmp(pending.action, "ui.back") == 0) {
-      ok = applyUiBackNow() == DeviceTwin::UiActionStatus::Ok;
-    } else {
-      ok = applyTwinOpenAction(pending.action, pending.mediaIndex, pending.query, pending.path);
-    }
-    if (!ok) {
-      LOG_ERR("TWIN", "deferred action unavailable: %s", pending.action);
-    }
+    runNextPendingTwinAction();
   }
 
   if (requestedUpdate) {
@@ -265,6 +255,35 @@ void ActivityManager::loop() {
   // launched outside the pendingActivity path.
   const bool preIndexAllowed = !isReaderActivity() && currentActivity && currentActivity->allowPreIndex();
   PreIndexer::getInstance().tick(renderer, preIndexAllowed);
+}
+
+void ActivityManager::runNextPendingTwinAction() {
+  PendingTwinAction pending = pendingTwinActions[0];
+  for (size_t i = 1; i < pendingTwinActionCount; ++i) {
+    pendingTwinActions[i - 1] = pendingTwinActions[i];
+  }
+  --pendingTwinActionCount;
+  pendingTwinActions[pendingTwinActionCount] = PendingTwinAction{};
+  bool ok = false;
+  if (std::strcmp(pending.action, "ui.open") == 0) {
+    ok = applyUiOpenTargetNow(pending.target) == DeviceTwin::UiActionStatus::Ok;
+  } else if (std::strcmp(pending.action, "ui.select") == 0) {
+    ok = applyUiSelectNow(pending.item, pending.hasItem, pending.index, pending.hasIndex) ==
+         DeviceTwin::UiActionStatus::Ok;
+  } else if (std::strcmp(pending.action, "ui.back") == 0) {
+    ok = applyUiBackNow() == DeviceTwin::UiActionStatus::Ok;
+  } else {
+    ok = applyTwinOpenAction(pending.action, pending.mediaIndex, pending.query, pending.path);
+  }
+  if (!ok) {
+    LOG_ERR("TWIN", "deferred action unavailable: %s", pending.action);
+  }
+}
+
+bool ActivityManager::nextTwinActionReplacesScreen() const {
+  if (pendingTwinActionCount == 0) return false;
+  const char* action = pendingTwinActions[0].action;
+  return std::strncmp(action, "app.open_", 9) == 0 || std::strcmp(action, "media.play") == 0;
 }
 
 void ActivityManager::exitActivity(const RenderLock& lock) {
