@@ -170,6 +170,18 @@ class TwinHost {
     (void)info;
     return BookOpenStatus::NotAvailable;
   }
+  // ── local book catalog upload (relay-side title matching) ──
+  // A new control connection is up: the catalog may need to be offered again.
+  virtual void twinCatalogReset() {}
+  // Builds the next "catalog.chunk" frame into out; 0 when there is nothing to send.
+  virtual size_t twinCatalogNextFrame(const char* deviceId, char* out, size_t cap) {
+    (void)deviceId;
+    (void)out;
+    (void)cap;
+    return 0;
+  }
+  // The frame built last reached the socket.
+  virtual void twinCatalogFrameSent() {}
   // Monotonic count of completed render frames.
   virtual uint32_t twinSettledFrames() const = 0;
 

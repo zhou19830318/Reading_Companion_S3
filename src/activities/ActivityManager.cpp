@@ -741,6 +741,12 @@ void ActivityManager::twinCancelNavigation() {
   if (target != nullptr) target->twinCancelNavigation();
 }
 
+size_t ActivityManager::twinCatalogNextFrame(const char* deviceId, char* out, size_t cap) {
+  // The SD scan blocks the loop for a moment: never do it under the Voice screen.
+  if (currentActivity == nullptr || currentActivity->name == "Voice") return 0;
+  return catalogUploader_.nextFrame(deviceId, out, cap);
+}
+
 bool ActivityManager::twinOpenCalendar() { return twinOpenAction("app.open_calendar"); }
 
 bool ActivityManager::twinGoHome() { return twinOpenAction("app.go_home"); }

@@ -15,6 +15,7 @@
 
 #include "GfxRenderer.h"
 #include "MappedInputManager.h"
+#include "util/CatalogUploader.h"
 #include "util/ScreenshotInfo.h"
 
 class Activity;    // forward declaration
@@ -84,6 +85,7 @@ class ActivityManager : public DeviceTwin::TwinHost {
     bool hasIndex = false;
   };
   static constexpr size_t kMaxPendingTwinActions = 4;
+  CatalogUploader catalogUploader_;
   PendingTwinAction pendingTwinActions[kMaxPendingTwinActions] = {};
   size_t pendingTwinActionCount = 0;
 
@@ -235,6 +237,10 @@ class ActivityManager : public DeviceTwin::TwinHost {
   void twinCancelNavigation() override;
   bool twinStopPlayback() override;
   uint32_t twinSettledFrames() const override { return settledFrames_.load(std::memory_order_relaxed); }
+
+  void twinCatalogReset() override { catalogUploader_.reset(); }
+  size_t twinCatalogNextFrame(const char* deviceId, char* out, size_t cap) override;
+  void twinCatalogFrameSent() override { catalogUploader_.frameSent(); }
 
   // ── DeviceTwin::TwinHost ui/settings hooks ───────────────────────────
   bool twinUiInfo(DeviceTwin::UiInfo& info) override;

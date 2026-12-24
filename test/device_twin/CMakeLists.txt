@@ -1,6 +1,7 @@
 add_executable(DeviceTwinTest
   DeviceTwinTest.cpp
   BookMatchTest.cpp
+  CatalogFrameTest.cpp
   ${REPO_ROOT}/lib/DeviceTwin/TwinTypes.cpp
   ${REPO_ROOT}/lib/DeviceTwin/TwinState.cpp
   ${REPO_ROOT}/lib/DeviceTwin/TwinCodec.cpp

@@ -144,12 +144,24 @@ void Service::publishState(int64_t nowMs) {
     state_.nextEventId(eventId, sizeof(eventId));
     const size_t n = buildHeartbeat(stateFrame_, sizeof(stateFrame_), deviceId_, state_, eventId, "");
     if (n > 0 && sendFrame(stateFrame_, n)) lastHeartbeatMs_ = nowMs;
+    return;
+  }
+
+  // Lowest priority: at most one catalog chunk per poll.
+  if (host_ != nullptr) {
+    const size_t n = host_->twinCatalogNextFrame(deviceId_, stateFrame_, sizeof(stateFrame_));
+    if (n > 0 && sendFrame(stateFrame_, n)) host_->twinCatalogFrameSent();
   }
 }
 
 void Service::poll(int64_t nowMs) {
   const bool connected = transport_ != nullptr && transport_->connected();
   const uint32_t generation = transport_ != nullptr ? transport_->connectGeneration() : 0;
+
+  if (connected && host_ != nullptr &&
+      (!sawTransportState_ || !lastConnected_ || generation != lastConnectGeneration_)) {
+    host_->twinCatalogReset();
+  }
 
   if (!sawTransportState_) {
     sawTransportState_ = true;

@@ -1493,3 +1493,38 @@ TEST(TwinService, CallbackOnlyEnqueuesAndCommandLoopCloses) {
   EXPECT_TRUE(has(transport.last(), "\"type\":\"protocol.error\""));
   EXPECT_TRUE(has(transport.last(), "\"code\":\"BAD_PROTOCOL\""));
 }
+
+struct CatalogHost : FakeHost {
+  int resets = 0;
+  int pendingChunks = 0;
+  void twinCatalogReset() override {
+    ++resets;
+    pendingChunks = 2;
+  }
+  size_t twinCatalogNextFrame(const char*, char* out, size_t cap) override {
+    if (pendingChunks == 0) return 0;
+    return static_cast<size_t>(std::snprintf(out, cap, "{\"type\":\"catalog.chunk\"}"));
+  }
+  void twinCatalogFrameSent() override { --pendingChunks; }
+};
+
+TEST(TwinService, SendsCatalogAfterStateAndAgainOnReconnect) {
+  CatalogHost host;
+  FakeTransport transport;
+  Service service;
+  service.configure("dev-1", "boot-1", &transport, &host);
+
+  service.poll(1000);  // snapshot has priority
+  ASSERT_EQ(transport.sent.size(), 1u);
+  EXPECT_TRUE(has(transport.sent[0], "state.snapshot"));
+  service.poll(1100);
+  service.poll(1200);
+  service.poll(1300);
+  ASSERT_EQ(transport.sent.size(), 3u);
+  EXPECT_TRUE(has(transport.sent[2], "catalog.chunk"));
+  EXPECT_EQ(host.resets, 1);
+
+  transport.reconnect();
+  service.poll(2000);
+  EXPECT_EQ(host.resets, 2);
+}
