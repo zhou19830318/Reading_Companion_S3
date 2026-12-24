@@ -9,7 +9,7 @@
 给出阅读器的 URL / Device ID / Token——参见 `DEPLOY.md`。
 
 ```
-device ──WS /api/v1/voice/stream──▶ relay ── WSS ──▶ DashScope ASR (qwen-audio-3.1-asr-flash-streaming)
+device ──WS /api/v1/voice/stream──▶ relay ── WSS ──▶ DashScope ASR (paraformer-realtime-v2)
                                       │
                                       └── HTTPS SSE ─▶ DashScope LLM (qwen3.8-flash, OpenAI-compatible)
 ```
@@ -91,7 +91,7 @@ RELAY_DEVICE_TOKEN=... python tools/load_test.py --pcm speech.pcm \
 
 ## Provider（提供方）
 
-`ASR_PROVIDER` 支持 `mock`、`dashscope`（DashScope 实时 ASR，兼容 `paraformer` 别名）以及
+`ASR_PROVIDER` 支持 `mock`、`paraformer`/`dashscope`（DashScope）以及
 `local-sensevoice`（本机 `127.0.0.1:18100/v1/asr`）；`LLM_PROVIDER` 支持
 `mock` 或 DashScope。本地 SenseVoice 只接受整段 PCM，relay 会按
 `LOCAL_ASR_CHUNK_SECONDS`（默认 20 s）切块顺序转写，因此会议可以超过

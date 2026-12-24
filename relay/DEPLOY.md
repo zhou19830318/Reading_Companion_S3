@@ -11,7 +11,7 @@
                                                         │
                             ┌───────────────────────────┴──────────────────────┐
                             ▼                                                  ▼
-              ASR：DashScope qwen-audio  或                        LLM / 生图：
+              ASR：DashScope paraformer  或                        LLM / 生图：
               本地 SenseVoice（分块转写）                      qwen-flash / wanx（或 mock）
 ```
 
@@ -205,7 +205,7 @@ sudo systemctl restart reading-companion-relay
 
 | 目的 | 改动 |
 |---|---|
-| 从 mock 切到真实语音/LLM | `DASHSCOPE_API_KEY=sk-...`、`ASR_PROVIDER=dashscope`、`ASR_MODEL=qwen-audio-3.1-asr-flash-streaming`、`LLM_PROVIDER=dashscope-openai-compatible`；或直接重跑 `install.sh --dashscope-key sk-...` |
+| 从 mock 切到真实语音/LLM | `DASHSCOPE_API_KEY=sk-...`、`ASR_PROVIDER=paraformer`、`LLM_PROVIDER=dashscope-openai-compatible`；或直接重跑 `install.sh --dashscope-key sk-...` |
 | 开通生图 | `T2I_PROVIDER=dashscope`（或 `openai` 配 `T2I_BASE_URL`/`T2I_API_KEY`；`mock`=本地占位图零成本） |
 | 轮换设备 token | `RELAY_DEVICE_TOKEN=...`（或 `RELAY_DEVICE_TOKENS=device:token,...` 按设备区分） |
 | 词库学习数据位置 | `RELAY_LEARNING_DIR`（默认 `run/learning`；生产钉在 `$RELAY_ROOT/run/learning`，跨 release 持久，无需改 systemd unit） |

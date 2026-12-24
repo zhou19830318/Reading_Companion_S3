@@ -3,7 +3,7 @@
 #
 #   sudo bash install.sh --source /path/to/relay-src [--mode dev|prod] [--domain voice.example.com]
 #        [--dashscope-key sk-...] [--device-id reading-companion-001]
-#        [--asr-model qwen-audio-3.1-asr-flash-streaming] [--llm-model qwen-flash]
+#        [--asr-model paraformer-realtime-v2] [--llm-model qwen-flash]
 #        [--dashscope-region cn-beijing] [--public-url ws://host:8080/api/v1/voice/stream]
 #
 # Creates a new timestamped release under
@@ -34,7 +34,7 @@ DOMAIN=""
 SOURCE=""
 DASHSCOPE_KEY=""
 DASHSCOPE_REGION="cn-beijing"
-ASR_MODEL="qwen-audio-3.1-asr-flash-streaming"
+ASR_MODEL="paraformer-realtime-v2"
 LLM_MODEL="qwen3.8-flash"
 DEVICE_ID="reading-companion-001"
 PUBLIC_URL=""
