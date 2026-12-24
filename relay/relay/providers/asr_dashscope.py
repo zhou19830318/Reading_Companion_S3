@@ -1,9 +1,10 @@
 """Alibaba Cloud Model Studio (DashScope) realtime ASR adapter.
 
-Endpoint/contract per the WebSocket API for Paraformer real-time speech
-recognition (China Beijing region):
+Endpoint/contract per the Model Studio realtime ASR WebSocket API (Qwen-Audio
+ASR, Fun-ASR, Paraformer). The default deployment uses Qwen-Audio-3.1-ASR-Flash
+Streaming in the Beijing region:
 
-  * connect wss endpoint, header ``Authorization: bearer <api-key>``
+  * connect wss endpoint, header ``Authorization: Bearer <api-key>``
   * JSON run-task  -> server ``task-started`` must arrive before any audio
   * binary PCM chunks (s16le / 16 kHz / mono), 100 ms each
   * server ``result-generated`` with payload.output.sentence.text and
@@ -21,6 +22,7 @@ import asyncio
 import inspect
 import logging
 import uuid
+from dataclasses import replace
 
 import orjson
 import websockets
@@ -33,11 +35,11 @@ from .base import AsrContract, AsrProvider, AsrResult, ProviderError
 log = logging.getLogger("relay.asr.dashscope")
 
 DASHSCOPE_ASR_CONTRACT = AsrContract(
-    name="dashscope-paraformer-realtime",
+    name="dashscope-realtime-asr",
     endpoint="wss://dashscope.aliyuncs.com/api-ws/v1/inference",
     auth="Bearer API key (region-scoped)",
     region="cn-beijing",
-    model="paraformer-realtime-v2",
+    model="qwen-audio-3.1-asr-flash-streaming",
     input_format="pcm_s16le, 16000 Hz, mono",
     chunk_ms=100,
     events={
@@ -85,6 +87,12 @@ class DashScopeAsrProvider(AsrProvider):
     def __init__(self, settings: Settings):
         super().__init__()
         self.settings = settings
+        self.contract = replace(
+            DASHSCOPE_ASR_CONTRACT,
+            endpoint=settings.dashscope_asr_endpoint(),
+            region=settings.dashscope_region,
+            model=settings.asr_model,
+        )
         self._ws = None
         self._recv_task: asyncio.Task | None = None
         self._task_id = uuid.uuid4().hex
@@ -103,7 +111,7 @@ class DashScopeAsrProvider(AsrProvider):
         if not api_key:
             raise ProviderError(ErrorCode.ASR_AUTH_ERROR, "DASHSCOPE_API_KEY not configured")
         headers = {
-            "Authorization": f"bearer {api_key}",
+            "Authorization": f"Bearer {api_key}",
             "X-DashScope-DataInspection": "enable",
         }
         if self.settings.dashscope_workspace_id:
@@ -121,6 +129,11 @@ class DashScopeAsrProvider(AsrProvider):
             raise ProviderError(ErrorCode.ASR_CONNECTION_ERROR, f"connect: {exc}") from exc
 
         self._recv_task = asyncio.create_task(self._recv_loop())
+        parameters: dict = {"format": "pcm", "sample_rate": 16000}
+        if self.settings.asr_language_hints:
+            parameters["language_hints"] = self.settings.language_hints
+        if self.settings.asr_vocabulary_id:
+            parameters["vocabulary_id"] = self.settings.asr_vocabulary_id
         run_task = {
             "header": {
                 "action": "run-task",
@@ -132,17 +145,7 @@ class DashScopeAsrProvider(AsrProvider):
                 "task": "asr",
                 "function": "recognition",
                 "model": self.settings.asr_model,
-                "parameters": {
-                    "format": "pcm",
-                    "sample_rate": 16000,
-                    "disfluency_removal_enabled": False,
-                    "language_hints": self.settings.language_hints,
-                    **(
-                        {"vocabulary_id": self.settings.asr_vocabulary_id}
-                        if self.settings.asr_vocabulary_id
-                        else {}
-                    ),
-                },
+                "parameters": parameters,
                 "input": {},
             },
         }

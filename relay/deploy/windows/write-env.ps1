@@ -45,7 +45,7 @@ $admin = New-HexToken 24
 if ($DashScopeKey -ne "") {
     $providers = @"
 ASR_PROVIDER=paraformer
-ASR_MODEL=paraformer-realtime-v2
+ASR_MODEL=qwen-audio-3.1-asr-flash-streaming
 LLM_PROVIDER=dashscope-openai-compatible
 LLM_MODEL=qwen-flash
 LLM_DISABLE_THINKING=true

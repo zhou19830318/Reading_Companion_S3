@@ -125,3 +125,32 @@ def test_quota_failure_maps_to_explicit_quota_code():
 def test_plain_rate_limit_stays_retryable():
     err = _map_task_failure({"error_code": "Throttling.RateQuota", "error_message": "too many requests"})
     assert err.code.value == "ASR_RATE_LIMITED"
+
+
+def test_contract_reflects_configured_model_and_workspace_endpoint():
+    provider = DashScopeAsrProvider(
+        settings(
+            ASR_MODEL="qwen-audio-3.1-asr-flash-streaming",
+            DASHSCOPE_REGION="cn-beijing",
+        )
+    )
+    assert provider.contract.name == "dashscope-realtime-asr"
+    assert provider.contract.model == "qwen-audio-3.1-asr-flash-streaming"
+    assert provider.contract.endpoint == (
+        "wss://ws-test.cn-beijing.maas.aliyuncs.com/api-ws/v1/inference"
+    )
+    assert provider.contract.region == "cn-beijing"
+
+
+def test_asr_endpoint_override_wins_and_public_endpoint_without_workspace():
+    explicit = DashScopeAsrProvider(
+        settings(ASR_ENDPOINT="wss://asr.example.test/inference")
+    )
+    assert explicit.contract.endpoint == "wss://asr.example.test/inference"
+
+    public = Settings(
+        ASR_PROVIDER="dashscope",
+        LLM_PROVIDER="mock",
+        DASHSCOPE_API_KEY="test-key",
+    )
+    assert public.dashscope_asr_endpoint() == "wss://dashscope.aliyuncs.com/api-ws/v1/inference"

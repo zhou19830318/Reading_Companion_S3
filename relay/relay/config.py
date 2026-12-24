@@ -53,7 +53,7 @@ class Settings(BaseSettings):
 
     # --- providers ---------------------------------------------------------
     asr_provider: str = Field("mock", alias="ASR_PROVIDER")  # mock | dashscope
-    asr_model: str = Field("paraformer-realtime-v2", alias="ASR_MODEL")
+    asr_model: str = Field("qwen-audio-3.1-asr-flash-streaming", alias="ASR_MODEL")
     asr_endpoint: str = Field("", alias="ASR_ENDPOINT")
     asr_language_hints: str = Field("zh,en", alias="ASR_LANGUAGE_HINTS")
     # Precompiled hotword list (book titles / authors); see tools/sync_asr_hotwords.py.
@@ -355,7 +355,7 @@ class Settings(BaseSettings):
     @field_validator("asr_provider")
     @classmethod
     def _asr_name(cls, v: str) -> str:
-        # Docs section 17.4 uses ASR_PROVIDER=paraformer.
+        # Legacy ASR_PROVIDER=paraformer is normalized to dashscope.
         return {
             "paraformer": "dashscope",
             "dashscope-paraformer": "dashscope",
@@ -487,6 +487,11 @@ class Settings(BaseSettings):
     def dashscope_asr_endpoint(self) -> str:
         if self.asr_endpoint:
             return self.asr_endpoint
+        if self.dashscope_workspace_id:
+            return (
+                f"wss://{self.dashscope_workspace_id}.{self.dashscope_region}"
+                ".maas.aliyuncs.com/api-ws/v1/inference"
+            )
         return "wss://dashscope.aliyuncs.com/api-ws/v1/inference"
 
     def dashscope_llm_base_url(self) -> str:
