@@ -1363,7 +1363,8 @@ def parse_voice_plan(text: str) -> list[VoiceCommand] | None:
     part is not a complete fast-path command, None is returned."""
     if not isinstance(text, str):
         return None
-    raw = text.strip()
+    # ASR 默认带标点：句末标点不属于命令，也不能进书名/歌名。
+    raw = text.strip().rstrip("。！？!?.，,、～~ ")
     if not raw or len(raw) > MAX_COMMAND_CHARS * MAX_PLAN_STEPS:
         return None
     single = parse_voice_command(raw)

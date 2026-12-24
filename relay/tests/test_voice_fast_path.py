@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 
 import pytest
+from relay.voice_commands import parse_voice_plan
 
 from relay.config import Settings
 from relay.protocol import AudioEnd, AudioStart, SessionStart
@@ -143,3 +144,10 @@ async def test_meeting_mode_does_not_enter_fast_path():
     session = await h.run_session()
     assert session.state == SessionState.DONE
     assert h.calls == []
+
+
+@pytest.mark.parametrize("text", ["打开三体。", "帮我打开三体？", "打开《三体》！"])
+def test_asr_trailing_punctuation_does_not_break_book_fast_path(text):
+    plan = parse_voice_plan(text)
+    assert plan is not None
+    assert [(c.action, c.params) for c in plan] == [("app.open_book", {"query": "三体"})]
