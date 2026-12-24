@@ -137,6 +137,11 @@ class DashScopeAsrProvider(AsrProvider):
                     "sample_rate": 16000,
                     "disfluency_removal_enabled": False,
                     "language_hints": self.settings.language_hints,
+                    **(
+                        {"vocabulary_id": self.settings.asr_vocabulary_id}
+                        if self.settings.asr_vocabulary_id
+                        else {}
+                    ),
                 },
                 "input": {},
             },

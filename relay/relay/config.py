@@ -56,6 +56,8 @@ class Settings(BaseSettings):
     asr_model: str = Field("paraformer-realtime-v2", alias="ASR_MODEL")
     asr_endpoint: str = Field("", alias="ASR_ENDPOINT")
     asr_language_hints: str = Field("zh,en", alias="ASR_LANGUAGE_HINTS")
+    # Precompiled hotword list (book titles / authors); see tools/sync_asr_hotwords.py.
+    asr_vocabulary_id: str = Field("", alias="ASR_VOCABULARY_ID")
     asr_chunk_ms: int = Field(100, alias="ASR_CHUNK_MS")
     asr_local_url: str = Field("http://127.0.0.1:18100/v1/asr", alias="ASR_LOCAL_URL")
     # SenseVoice is a batch transcriber, but a meeting outlasts both its 30 s
