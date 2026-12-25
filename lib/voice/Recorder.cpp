@@ -155,8 +155,8 @@ Recorder::Event Recorder::poll() {
   const uint32_t chunkSeq = ++dbgChunkSeq;
   if ((chunkSeq % 10u) == 1u) {
     LOG_INF("REC", "chunk#%lu t=%lu want=%u got=%u peak=%d", static_cast<unsigned long>(chunkSeq),
-            static_cast<unsigned long>(millis() - startMs_), static_cast<unsigned>(want),
-            static_cast<unsigned>(got), static_cast<int>(chunkPeak));
+            static_cast<unsigned long>(millis() - startMs_), static_cast<unsigned>(want), static_cast<unsigned>(got),
+            static_cast<int>(chunkPeak));
   }
   samples_ += got;
   updateLevels();
@@ -184,10 +184,10 @@ Recorder::Event Recorder::poll() {
     const int32_t threshold = std::max(vadRms_, noiseFloorRms_ * 2 + 40);
     vadThresholdUsed_ = threshold;
     if ((chunkSeq % 5u) == 1u) {
-      LOG_INF("REC", "chunk#%lu t=%lu ms=%u rms=%ld thr=%ld floor=%ld %s",
-              static_cast<unsigned long>(chunkSeq), static_cast<unsigned long>(millis() - startMs_),
-              static_cast<unsigned>(chunkMs), static_cast<long>(chunkRms), static_cast<long>(threshold),
-              static_cast<long>(noiseFloorRms_), chunkRms >= threshold ? "VOICED" : "quiet");
+      LOG_INF("REC", "chunk#%lu t=%lu ms=%u rms=%ld thr=%ld floor=%ld %s", static_cast<unsigned long>(chunkSeq),
+              static_cast<unsigned long>(millis() - startMs_), static_cast<unsigned>(chunkMs),
+              static_cast<long>(chunkRms), static_cast<long>(threshold), static_cast<long>(noiseFloorRms_),
+              chunkRms >= threshold ? "VOICED" : "quiet");
     }
     if (!haveChunkRms_ || chunkRms < minChunkRms_) {
       minChunkRms_ = chunkRms;
@@ -228,8 +228,8 @@ void Recorder::end() {
     if (haveChunkRms_) {
       LOG_INF("REC", "capture levels: chunkRms %ld..%ld (thr %ld, floor %ld, voiced %lu ms, silence %lu ms)",
               static_cast<long>(minChunkRms_), static_cast<long>(maxChunkRms_), static_cast<long>(vadThresholdUsed_),
-              static_cast<long>(noiseFloorRms_),
-              static_cast<unsigned long>(voicedMs_), static_cast<unsigned long>(silenceRunMs_));
+              static_cast<long>(noiseFloorRms_), static_cast<unsigned long>(voicedMs_),
+              static_cast<unsigned long>(silenceRunMs_));
     }
   }
   // Recomputed here as well as per chunk so a capture ended early still reports
