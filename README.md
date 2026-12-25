@@ -1,6 +1,10 @@
 # OnePage Reader — 固件
 
-**当前固件版本：1.19.4**
+**当前固件版本：1.19.5**
+
+> **1.19.5 更新要点**
+> - **修复“检查更新”**：改为查询本仓库（`zhou19830318/Reading_Companion_S3`）的 GitHub Releases，按板卡选择 `onepage-s3-firmware-*.bin` 或 `onepage-c61-firmware-*.bin`，正确比较 `v` 前缀版本号；下载到 SD 卡后按原始分区方式写入备用 OTA 分区并切换启动分区，不再使用会拒绝 OnePage 镜像的 `esp_https_ota`。检查结果会立即刷新界面。
+> - **修复“SD 卡固件更新”**：支持直接选择官方 Release 的合并 0x0 镜像（bootloader @0x0、分区表 @0x8000、应用 @0x10000）或本地构建的 app-only `firmware.bin`，校验应用切片的大小/校验和/SHA256 后只写入应用分区；不再把合并镜像误判为无效固件。
 
 > **1.19.4 更新要点**
 > - **敏感语音操作二次确认**：删除书籍缓存、修改 KOReader 账号等敏感动作先口述确认再执行；确认绑定设备启动 ID 与稳定状态摘要，默认 60 秒过期；取消只发送停止朗读，不执行原动作。
@@ -169,7 +173,7 @@ CrossPoint 是开源电子书阅读器固件——社区共建、完全可折腾
   - Calibre 无线连接流程
   - OPDS 浏览器：保存服务器（最多 8 个）、搜索、分页、直接下载
   - Wi-Fi 凭据、OPDS 服务器与云服务密钥均在浏览器中管理（密钥存于设备、绝不回传给界面）
-  - 从 GitHub Releases 检查并安装 OTA 更新 —— ⚠️ 本移植仍在轮询**上游 CrossPoint** 的 Releases，其 `firmware.bin` 是 ESP32-C3 镜像。**切勿**在 OnePage 上使用 **设置 → 系统 → 检查更新**；请用 USB 烧录（见[安装固件](#安装固件)）。
+  - 从 GitHub Releases 检查并安装 OTA 更新：查询本仓库最新 Release，按板卡选择 `onepage-s3-firmware-*.bin` / `onepage-c61-firmware-*.bin`，下载到 SD 卡后写入备用 OTA 分区并重启（也可在 **设置 → 系统 → SD 卡固件更新** 选择镜像文件离线更新）。
 
 - **个性化**：多套主题（Classic、Lyra、Lyra Extended、RoundedRaff、小白泽）、睡眠屏幕模式、前 / 侧键重映射、状态栏控制、电源键行为、刷新节奏等。
 

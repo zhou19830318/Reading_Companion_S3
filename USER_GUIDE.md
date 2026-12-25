@@ -310,7 +310,9 @@ CrossPoint 插件会连接到您的设备，在根文件夹（或您为插件配
 
 - **清除阅读缓存**：清除 SD 卡上的内部缓存。
 
-- **检查更新**：OnePage 请勿使用此入口。它仍查询上游 CrossPoint 的 ESP32-C3 固件，与 OnePage S3/C61 不兼容；请从本仓库 Releases 下载 `onepage-s3-firmware-*.bin` 并通过 USB 烧录（参见 [README](./README.md#安装固件)）。
+- **检查更新**：连接 Wi-Fi 后查询本仓库 GitHub Releases 的最新版本，按当前板卡（S3 / C61）选择对应固件；有更新时确认后会下载到 SD 卡并写入备用分区，完成后自动重启。
+
+- **SD 卡固件更新**：从 SD 卡选择 `.bin` 固件文件（支持官方 Release 的合并镜像 `onepage-*-firmware-*.bin` 或本地构建的 `firmware.bin`），校验通过并确认后写入备用分区并重启。
 
 - **语言**：设置界面语言。OnePage 支持 28 种语言，含简体中文、繁体中文与 RTL 希伯来语。
 
@@ -756,7 +758,6 @@ CrossPoint 使用以下 Unicode 字符块渲染文本，从而支持多种语言
 
 本移植版本中 OnePage 特有的限制：
 
-* **OTA 更新：** **设置 → 系统 → 检查更新** 查询的仍是*上游* CrossPoint 的发布版本，其 `firmware.bin` 是 ESP32-C3 镜像。请勿在 OnePage 上使用 —— 请通过 USB 刷写更新（参见 [README](./README.md#安装固件)）。
 * **倾斜翻页：** X3（QMI8658 陀螺仪）与 OnePage V3.1（MSA311 加速度计）可用；没有运动传感器的板卡不显示该设置。
 * **`crosspoint.local`：** 固件未编译 mDNS（C61 / S3 均如此），因此只能通过屏幕上显示的 IP 地址访问 Web 界面。
 * **Web 界面没有身份验证：** 文件传输运行期间，同一网络中的任何人都可以读写 SD 卡。

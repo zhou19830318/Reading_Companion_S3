@@ -66,43 +66,32 @@ void SdFirmwareUpdateActivity::onPickerResult(const ActivityResult& result) {
 }
 
 bool SdFirmwareUpdateActivity::validateFirmware() {
-  HalFile file;
-  if (!Storage.openFileForRead("FW", firmwarePath.c_str(), file) || !file) {
+  HalFile probe;
+  if (!Storage.openFileForRead("FW", firmwarePath.c_str(), probe) || !probe) {
     errorMessage = tr(STR_FIRMWARE_FILE_OPEN_FAILED);
     return false;
   }
-  firmwareSize = file.fileSize();
-  file.close();
+  probe.close();
 
-  // Resolve the next-update partition directly via the OTA API. Previously this
-  // probed via Update.begin(firmwareSize)/Update.abort() to learn the partition
-  // size, which had the side effect of erasing partition state and was wasted
-  // work since we only need the size bound for validation here.
+  // Resolve the next-update partition directly via the OTA API. The validator
+  // understands both app-only images and merged 0x0 release images (bootloader
+  // @0x0, partition table @0x8000, app @0x10000), checking the app slice size
+  // and end-to-end integrity before the user sees the progress bar.
   const esp_partition_t* dest = esp_ota_get_next_update_partition(nullptr);
   if (!dest) {
     LOG_ERR("FW", "no next-update partition available");
     errorMessage = tr(STR_INVALID_FIRMWARE);
     return false;
   }
-  const size_t partitionLimit = dest->size;
-  if (firmwareSize > partitionLimit) {
-    LOG_ERR("FW", "firmware (%u bytes) exceeds partition (%u bytes)", static_cast<unsigned>(firmwareSize),
-            static_cast<unsigned>(partitionLimit));
-    errorMessage = tr(STR_FIRMWARE_TOO_LARGE);
-    return false;
-  }
-
-  // Run the same end-to-end integrity check (header / segment table / XOR checksum / SHA256
-  // trailer) that the shared firmware-flasher applies right before raw-writing otadata. This
-  // catches truncated or corrupted .bin files at confirmation time, before the user ever sees
-  // the "Updating…" progress bar.
-  const auto vr = firmware_flash::validateImageFile(firmwarePath.c_str(), partitionLimit);
+  const auto vr = firmware_flash::validateImageFile(firmwarePath.c_str(), dest->size);
   if (vr != firmware_flash::Result::OK) {
     LOG_ERR("FW", "image validation failed: %s", firmware_flash::resultName(vr));
     if (vr == firmware_flash::Result::TOO_LARGE) {
       errorMessage = tr(STR_FIRMWARE_TOO_LARGE);
     } else if (vr == firmware_flash::Result::TOO_SMALL) {
       errorMessage = tr(STR_FIRMWARE_TOO_SMALL);
+    } else if (vr == firmware_flash::Result::OPEN_FAIL) {
+      errorMessage = tr(STR_FIRMWARE_FILE_OPEN_FAILED);
     } else {
       errorMessage = tr(STR_INVALID_FIRMWARE);
     }
