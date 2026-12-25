@@ -152,9 +152,12 @@ Recorder::Event Recorder::poll() {
     if (a > chunkPeak) chunkPeak = static_cast<int16_t>(a > 32767 ? 32767 : a);
   }
   static uint32_t dbgChunkSeq = 0;
-  LOG_INF("REC", "chunk#%lu t=%lu want=%u got=%u peak=%d", static_cast<unsigned long>(++dbgChunkSeq),
-          static_cast<unsigned long>(millis() - startMs_), static_cast<unsigned>(want), static_cast<unsigned>(got),
-          static_cast<int>(chunkPeak));
+  const uint32_t chunkSeq = ++dbgChunkSeq;
+  if ((chunkSeq % 10u) == 1u) {
+    LOG_INF("REC", "chunk#%lu t=%lu want=%u got=%u peak=%d", static_cast<unsigned long>(chunkSeq),
+            static_cast<unsigned long>(millis() - startMs_), static_cast<unsigned>(want),
+            static_cast<unsigned>(got), static_cast<int>(chunkPeak));
+  }
   samples_ += got;
   updateLevels();
 
@@ -168,9 +171,24 @@ Recorder::Event Recorder::poll() {
   if (silenceMs_ > 0 && got > 0) {
     const uint32_t chunkMs = static_cast<uint32_t>((got * 1000ULL) / 16000);
     const int32_t chunkRms = static_cast<int32_t>(sqrtf(static_cast<float>(chunkSquares) / static_cast<float>(got)));
-    LOG_INF("REC", "chunk#%lu t=%lu ms=%u rms=%ld %s", static_cast<unsigned long>(dbgChunkSeq),
-            static_cast<unsigned long>(millis() - startMs_), static_cast<unsigned>(chunkMs),
-            static_cast<long>(chunkRms), chunkRms >= vadRms_ ? "VOICED" : "quiet");
+    // The first three complete chunks are used as an ambient baseline.  The
+    // threshold is never allowed below the configured floor, but in a noisy
+    // room it follows the floor instead of treating every noise burst as
+    // speech.  A small margin keeps weak far-field speech above the floor.
+    if (noiseFloorChunks_ < 3 && chunkRms < vadRms_) {
+      noiseFloorSum_ += chunkRms;
+      ++noiseFloorChunks_;
+      noiseFloorRms_ = static_cast<int32_t>(noiseFloorSum_ / noiseFloorChunks_);
+      vadThresholdUsed_ = std::max(vadRms_, noiseFloorRms_ * 2 + 40);
+    }
+    const int32_t threshold = std::max(vadRms_, noiseFloorRms_ * 2 + 40);
+    vadThresholdUsed_ = threshold;
+    if ((chunkSeq % 5u) == 1u) {
+      LOG_INF("REC", "chunk#%lu t=%lu ms=%u rms=%ld thr=%ld floor=%ld %s",
+              static_cast<unsigned long>(chunkSeq), static_cast<unsigned long>(millis() - startMs_),
+              static_cast<unsigned>(chunkMs), static_cast<long>(chunkRms), static_cast<long>(threshold),
+              static_cast<long>(noiseFloorRms_), chunkRms >= threshold ? "VOICED" : "quiet");
+    }
     if (!haveChunkRms_ || chunkRms < minChunkRms_) {
       minChunkRms_ = chunkRms;
     }
@@ -178,7 +196,7 @@ Recorder::Event Recorder::poll() {
       maxChunkRms_ = chunkRms;
     }
     haveChunkRms_ = true;
-    if (chunkRms >= vadRms_) {
+    if (chunkRms >= threshold) {
       voicedMs_ += chunkMs;
       silenceRunMs_ = 0;
     } else {
@@ -208,8 +226,9 @@ void Recorder::end() {
     if (!external_) MIC.end();
     active_ = false;
     if (haveChunkRms_) {
-      LOG_INF("REC", "capture levels: chunkRms %ld..%ld (thr %ld, voiced %lu ms, silence %lu ms)",
-              static_cast<long>(minChunkRms_), static_cast<long>(maxChunkRms_), static_cast<long>(vadRms_),
+      LOG_INF("REC", "capture levels: chunkRms %ld..%ld (thr %ld, floor %ld, voiced %lu ms, silence %lu ms)",
+              static_cast<long>(minChunkRms_), static_cast<long>(maxChunkRms_), static_cast<long>(vadThresholdUsed_),
+              static_cast<long>(noiseFloorRms_),
               static_cast<unsigned long>(voicedMs_), static_cast<unsigned long>(silenceRunMs_));
     }
   }
@@ -238,6 +257,10 @@ void Recorder::resetCounters() {
   voicedMs_ = 0;
   minChunkRms_ = 0;
   maxChunkRms_ = 0;
+  vadThresholdUsed_ = vadRms_;
+  noiseFloorRms_ = 0;
+  noiseFloorSum_ = 0;
+  noiseFloorChunks_ = 0;
   haveChunkRms_ = false;
   endedBySilence_ = false;
   external_ = false;

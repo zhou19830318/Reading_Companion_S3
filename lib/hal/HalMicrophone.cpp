@@ -31,7 +31,6 @@ constexpr size_t RAW_WORDS_PER_READ = 256;
 // ~8 ms of audio at 128 KB/s).
 constexpr uint32_t READ_TIMEOUT_MS = 200;
 
-constexpr int32_t CIC_HALF = HalMicrophone::CIC_GAIN / 2;  // 50% bit density
 constexpr int32_t GAIN_Q15 = 32768;                        // 1.0x, tunable
 constexpr int32_t DC_ALPHA_Q15 = 32604;                    // ~0.995 one-pole HP
 
@@ -191,9 +190,10 @@ size_t HalMicrophone::processBits(const uint16_t* words, size_t wordCount, int16
         v -= delayed;
       }
 
-      // Normalise: 50% bit density maps to 0, full swing to +/-CIC_GAIN/2.
-      const int32_t dev = static_cast<int32_t>(v) - CIC_HALF;
-      int32_t sample = static_cast<int32_t>((static_cast<int64_t>(dev) * GAIN_Q15) >> 17);
+      // The bit stream is explicitly mapped to +1/-1 above, so 50% density is
+      // already zero.  Subtracting CIC_GAIN/2 here (the old code) introduced a
+      // large artificial DC bias and compressed one side of the waveform.
+      int32_t sample = static_cast<int32_t>((static_cast<int64_t>(v) * GAIN_Q15) >> 17);
 
       // DC blocker: removes the PDM microphone's static bias.
       const int32_t y = sample - dcPrevIn + ((DC_ALPHA_Q15 * dcPrevOut) >> 15);
@@ -261,7 +261,9 @@ bool HalMicrophone::read(int16_t* out, size_t maxSamples, size_t& samplesRead) {
     }
     samplesRead += processBits(rawBuf, words, out + samplesRead, maxSamples - samplesRead);
   }
-  if (maxSamples >= 1000 || timeouts > 0 || zeroReads > 0) {
+  // Do not print every 100 ms chunk in normal operation: UART logging can
+  // starve the I2S consumer and turn a healthy stream into an apparent drop.
+  if ((maxSamples >= 1000 && (gReadLogCount % 10 == 0)) || timeouts > 0 || zeroReads > 0) {
     LOG_INF("MIC", "poll want=%u got=%u ms=%lu drv=%u bytes=%u to=%u zero=%u ones=%u/%u",
             static_cast<unsigned>(maxSamples), static_cast<unsigned>(samplesRead),
             static_cast<unsigned long>(millis() - t0), static_cast<unsigned>(driverReads),

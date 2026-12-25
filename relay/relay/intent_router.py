@@ -213,6 +213,18 @@ _VALUE_ALIASES: dict[str, dict[str, int]] = {
 }
 
 _COMMAND_HINTS = (
+    # Politeness / imperative prefixes are useful when ASR drops the actual
+    # verb (for example a short "帮我..." utterance). The LLM and validator
+    # still decide whether it is a control request; this gate only decides
+    # whether semantic routing should be attempted.
+    "帮我",
+    "请",
+    "可以",
+    "能不能",
+    "我要",
+    "我想",
+    "给我",
+    "麻烦",
     "打开",
     "进入",
     "回到",

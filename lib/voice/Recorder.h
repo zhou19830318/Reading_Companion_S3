@@ -96,6 +96,7 @@ class Recorder {
   // (0/0 when no chunk was read). Diagnostics for threshold tuning.
   int32_t minChunkRms() const { return minChunkRms_; }
   int32_t maxChunkRms() const { return maxChunkRms_; }
+  int32_t vadThresholdUsed() const { return vadThresholdUsed_; }
   // Wall-clock ms of audio above the VAD threshold (0 when the VAD is off).
   uint32_t voicedMs() const { return voicedMs_; }
   // True once the VAD decided the capture is over (Complete was returned for
@@ -125,6 +126,10 @@ class Recorder {
   uint32_t silenceRunMs_ = 0;
   uint32_t voicedMs_ = 0;
   int32_t vadRms_ = 0;
+  int32_t vadThresholdUsed_ = 0;
+  int32_t noiseFloorRms_ = 0;
+  int64_t noiseFloorSum_ = 0;
+  uint32_t noiseFloorChunks_ = 0;
   int32_t minChunkRms_ = 0;
   int32_t maxChunkRms_ = 0;
   bool haveChunkRms_ = false;
