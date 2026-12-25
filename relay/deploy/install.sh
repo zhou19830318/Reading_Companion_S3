@@ -81,7 +81,8 @@ done
 section "voice-relay user and directories"
 id -u voice-relay >/dev/null 2>&1 || \
     useradd --system --home "$RELAY_ROOT" --shell /usr/sbin/nologin voice-relay
-mkdir -p "$RELAY_ROOT"/{releases,logs,run,deploy} "$ENV_DIR" "$RELEASE"
+mkdir -p "$RELAY_ROOT"/{releases,logs,run,deploy,firmware} "$ENV_DIR" "$RELEASE"
+chmod 755 "$RELAY_ROOT/firmware"
 mkdir -p "$RELAY_ROOT/run/t2i"
 mkdir -p "$RELAY_ROOT/run/learning"
 mkdir -p "$RELAY_ROOT/run/pomodoro"

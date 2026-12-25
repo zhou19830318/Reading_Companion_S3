@@ -1,6 +1,7 @@
 add_executable(ReleaseJsonParserTest
   ReleaseJsonParserTest.cpp
   ${REPO_ROOT}/lib/JsonParser/ReleaseJsonParser.cpp
+  ${REPO_ROOT}/lib/JsonParser/FirmwareManifestParser.cpp
   ${REPO_ROOT}/lib/JsonParser/StreamingJsonParser.cpp
 )
 

@@ -111,7 +111,25 @@ ssh -L 8000:127.0.0.1:8000 <user>@<server-ip>
 
 设置了 `RELAY_ADMIN_TOKEN` 时，也可用 `?token=<admin-token>` 远程访问。`RELAY_PUBLIC_URL` 可覆盖页面上显示的 Relay URL（经域名/TLS 反代时使用）。
 
-## 0.1 AI 原生阅读（书库 / 引用问答 / 笔记同步）
+## 0.1 OTA 固件镜像（OnePage 检查更新）
+
+设备的 **设置 → 系统 → 检查更新** 不直连 GitHub，而是通过中继服务器读取
+`<relay>/firmware/manifest.json` 并下载同目录的 `onepage-{s3,c61}-firmware-<tag>.bin`
+（nginx 将 `/firmware/` 指向 `/opt/reading-companion-relay/firmware/`）。
+
+在服务器上同步最新 GitHub Release 到镜像目录（默认经 `https://gh-proxy.com/` 中转，可用 `OTA_PROXY=""` 改为直连）：
+
+```bash
+sudo bash /opt/reading-companion-relay/current/tools/sync-firmware.sh            # 最新 Release
+sudo bash /opt/reading-companion-relay/current/tools/sync-firmware.sh v1.19.6    # 指定版本
+sudo bash /opt/reading-companion-relay/current/tools/sync-firmware.sh --keep-only # 随后清理旧 .bin
+```
+
+脚本会校验文件头并原子写入 `manifest.json`（使用相对 `/firmware/*.bin` 路径，dev/prod 均可解析）。
+设备端若已配置 Voice Relay 地址，则从该地址的 `/firmware/manifest.json` 获取；
+未配置时回退到 `http://118.25.20.250:8080/firmware/manifest.json`。
+
+## 0.2 AI 原生阅读（书库 / 引用问答 / 笔记同步）
 
 V1 服务端接口契约见仓库内 [docs/ai-native/api-v1.md](../docs/ai-native/api-v1.md)。部署后：
 

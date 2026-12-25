@@ -1,6 +1,9 @@
 # OnePage Reader — 固件
 
-**当前固件版本：1.19.5**
+**当前固件版本：1.19.6**
+
+> **1.19.6 更新要点**
+> - **增强检查更新可靠性（国内网络可用）**：固件更新改为从中继服务器镜像读取 `<relay>/firmware/manifest.json`（未配置中继时回退到 `http://118.25.20.250:8080/firmware/manifest.json`），并从同一服务器下载对应板卡的合并镜像；不再直连 GitHub API/Release（存在每 IP 60 次/小时限制，且国内网络常无法访问 `github.com` 发布资产）。服务端可用 `relay/tools/sync-firmware.sh` 同步最新 Release 固件。
 
 > **1.19.5 更新要点**
 > - **修复“检查更新”**：改为查询本仓库（`zhou19830318/Reading_Companion_S3`）的 GitHub Releases，按板卡选择 `onepage-s3-firmware-*.bin` 或 `onepage-c61-firmware-*.bin`，正确比较 `v` 前缀版本号；下载到 SD 卡后按原始分区方式写入备用 OTA 分区并切换启动分区，不再使用会拒绝 OnePage 镜像的 `esp_https_ota`。检查结果会立即刷新界面。

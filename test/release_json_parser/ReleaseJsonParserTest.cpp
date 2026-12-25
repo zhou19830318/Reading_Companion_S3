@@ -3,6 +3,7 @@
 #include <cstring>
 #include <string>
 
+#include "lib/JsonParser/FirmwareManifestParser.h"
 #include "lib/JsonParser/ReleaseJsonParser.h"
 
 namespace {
@@ -497,6 +498,42 @@ TEST(ReleaseJsonParser, BoardSpecificAssetMatcher) {
   missing.setFirmwareAssetMatcher("onepage-c3-firmware-", ".bin");
   missing.feed(json, strlen(json));
   EXPECT_FALSE(missing.foundFirmware());
+}
+
+TEST(FirmwareManifestParser, ParsesVersionAndPath) {
+  const char* json = R"({
+      "name": "OnePage",
+      "version": "1.19.5",
+      "new_install_prompt_erase": false,
+      "builds": [
+        {
+          "chipFamily": "ESP32-S3",
+          "parts": [
+            {
+              "path": "https://github.com/zhou19830318/Reading_Companion_S3/releases/download/v1.19.5/onepage-s3-firmware-v1.19.5.bin",
+              "offset": 0
+            }
+          ]
+        }
+      ]
+    })";
+
+  FirmwareManifestParser parser;
+  parser.feed(json, strlen(json));
+  EXPECT_TRUE(parser.foundVersion());
+  EXPECT_TRUE(parser.foundFirmware());
+  EXPECT_STREQ(parser.getVersion(), "1.19.5");
+  EXPECT_STREQ(parser.getFirmwareUrl(),
+               "https://github.com/zhou19830318/Reading_Companion_S3/releases/download/v1.19.5/"
+               "onepage-s3-firmware-v1.19.5.bin");
+}
+
+TEST(FirmwareManifestParser, IgnoresNonBinPaths) {
+  const char* json = R"({"version":"1.0.0","builds":[{"parts":[{"path":"https://example.com/page.html"}]}]})";
+  FirmwareManifestParser parser;
+  parser.feed(json, strlen(json));
+  EXPECT_TRUE(parser.foundVersion());
+  EXPECT_FALSE(parser.foundFirmware());
 }
 
 TEST(ReleaseJsonParser, ResetAndReuse) {

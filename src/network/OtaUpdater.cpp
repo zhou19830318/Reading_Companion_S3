@@ -6,9 +6,10 @@
 // this order; clang-format would otherwise sort the local headers last.
 #include "FirmwareFlasher.h"
 #include "HttpDownloader.h"
+#include <CloudConfig.h>
+#include <FirmwareManifestParser.h>
 #include <HalStorage.h>
 #include <Logging.h>
-#include <ReleaseJsonParser.h>
 #include <esp_wifi.h>
 // clang-format on
 
@@ -17,11 +18,15 @@
 #include <string>
 
 namespace {
-constexpr char latestReleaseUrl[] = "https://api.github.com/repos/zhou19830318/Reading_Companion_S3/releases/latest";
+// OTA firmware is mirrored on the relay server and fetched from
+// <relay>/firmware/manifest.json. GitHub's REST API is capped at 60 requests
+// per hour per shared IP (403 once exhausted), and github.com release assets
+// are unreachable from many domestic networks. When no relay URL is configured
+// on the device, fall back to the project's public relay mirror.
+constexpr char defaultManifestUrl[] = "http://118.25.20.250:8080/firmware/manifest.json";
 #if defined(ONEPAGE_C61)
-constexpr char firmwareAssetPrefix[] = "onepage-c61-firmware-";
-#else
-constexpr char firmwareAssetPrefix[] = "onepage-s3-firmware-";
+constexpr char s3AssetPrefix[] = "onepage-s3-firmware-";
+constexpr char boardAssetPrefix[] = "onepage-c61-firmware-";
 #endif
 constexpr char otaTempPath[] = "/.crosspoint/ota_firmware.bin";
 constexpr char otaTempDir[] = "/.crosspoint";
@@ -39,47 +44,95 @@ bool parseSemver(const char* version, int& major, int& minor, int& patch) {
   const std::string normalized = stripLeadingV(version);
   return std::sscanf(normalized.c_str(), "%d.%d.%d", &major, &minor, &patch) == 3;
 }
+
+std::string firmwareManifestUrl() {
+  const char* relay = CLOUD_CFG.relayUrl;
+  if (relay == nullptr || relay[0] == '\0') return defaultManifestUrl;
+  std::string base(relay);
+  if (base.rfind("ws://", 0) == 0) {
+    base.replace(0, 5, "http://");
+  } else if (base.rfind("wss://", 0) == 0) {
+    base.replace(0, 6, "https://");
+  } else if (base.rfind("http://", 0) != 0 && base.rfind("https://", 0) != 0) {
+    return defaultManifestUrl;
+  }
+  const size_t schemeEnd = base.find("://");
+  if (schemeEnd == std::string::npos) return defaultManifestUrl;
+  const size_t hostEnd = base.find('/', schemeEnd + 3);
+  if (hostEnd != std::string::npos) base.resize(hostEnd);
+  if (base.empty() || base.size() <= schemeEnd + 3) return defaultManifestUrl;
+  return base + "/firmware/manifest.json";
+}
+
+std::string selectBoardAssetUrl(const std::string& manifestPath) {
+#if defined(ONEPAGE_C61)
+  const size_t pos = manifestPath.find(s3AssetPrefix);
+  if (pos != std::string::npos) {
+    return manifestPath.substr(0, pos) + boardAssetPrefix + manifestPath.substr(pos + strlen(s3AssetPrefix));
+  }
+#endif
+  return manifestPath;
+}
+
+std::string resolveAssetUrl(const std::string& manifestUrl, const std::string& assetPath) {
+  if (assetPath.rfind("http://", 0) == 0 || assetPath.rfind("https://", 0) == 0) return assetPath;
+  if (!assetPath.empty() && assetPath[0] == '/') {
+    const size_t schemeEnd = manifestUrl.find("://");
+    if (schemeEnd != std::string::npos) {
+      const size_t hostEnd = manifestUrl.find('/', schemeEnd + 3);
+      const std::string origin = manifestUrl.substr(0, hostEnd);
+      return origin + assetPath;
+    }
+  }
+  return assetPath;
+}
 }  // namespace
 
 OtaUpdater::OtaUpdaterError OtaUpdater::checkForUpdate() {
   LOG_DBG("OTA", "Checking for update (current: %s)", CROSSPOINT_VERSION);
 
-  // Stream the ~32KB release JSON straight into the parser as it arrives.
+  // Stream the manifest straight into the parser as it arrives.
   // Buffering the whole body in a std::string would add a growing allocation
   // on top of the TLS session's heap during the fetch; with -fno-exceptions an
   // OOM there aborts. fetchUrl handles the verified-https GET, redirects, and
   // User-Agent (see HttpDownloader).
-  ReleaseJsonParser releaseParser;
-  releaseParser.setFirmwareAssetMatcher(firmwareAssetPrefix, ".bin");
-  const bool ok = HttpDownloader::fetchUrl(latestReleaseUrl, [&releaseParser](const uint8_t* data, size_t len) {
-    releaseParser.feed(reinterpret_cast<const char*>(data), len);
+  const std::string manifestUrl = firmwareManifestUrl();
+  LOG_DBG("OTA", "Fetching manifest from %s", manifestUrl.c_str());
+  FirmwareManifestParser manifestParser;
+  const bool ok = HttpDownloader::fetchUrl(manifestUrl, [&manifestParser](const uint8_t* data, size_t len) {
+    manifestParser.feed(reinterpret_cast<const char*>(data), len);
     return true;
   });
   if (!ok) {
-    LOG_ERR("OTA", "Release check fetch failed");
+    LOG_ERR("OTA", "Release manifest fetch failed");
     return HTTP_ERROR;
   }
 
-  LOG_DBG("OTA", "Parser results: tag=%s firmware=%s", releaseParser.foundTag() ? "yes" : "no",
-          releaseParser.foundFirmware() ? "yes" : "no");
+  LOG_DBG("OTA", "Manifest results: version=%s firmware=%s", manifestParser.foundVersion() ? "yes" : "no",
+          manifestParser.foundFirmware() ? "yes" : "no");
 
-  if (!releaseParser.foundTag()) {
-    LOG_ERR("OTA", "No tag_name in release JSON");
+  if (!manifestParser.foundVersion()) {
+    LOG_ERR("OTA", "No version in release manifest");
     return JSON_PARSE_ERROR;
   }
 
-  if (!releaseParser.foundFirmware()) {
-    LOG_ERR("OTA", "No %s*.bin asset found", firmwareAssetPrefix);
+  if (!manifestParser.foundFirmware()) {
+    LOG_ERR("OTA", "No firmware path in release manifest");
     return NO_UPDATE;
   }
 
-  latestVersion = releaseParser.getTagName();
-  otaUrl = releaseParser.getFirmwareUrl();
-  otaSize = releaseParser.getFirmwareSize();
-  totalSize = otaSize;
+  const std::string rawVersion = stripLeadingV(manifestParser.getVersion());
+  if (rawVersion.empty()) {
+    LOG_ERR("OTA", "Empty version in release manifest");
+    return JSON_PARSE_ERROR;
+  }
+  latestVersion = "v" + rawVersion;
+  otaUrl = resolveAssetUrl(manifestUrl, selectBoardAssetUrl(manifestParser.getFirmwareUrl()));
+  otaSize = 0;
+  totalSize = 0;
   updateAvailable = true;
 
-  LOG_DBG("OTA", "Found update: tag=%s size=%zu", latestVersion.c_str(), otaSize);
+  LOG_DBG("OTA", "Found update: tag=%s", latestVersion.c_str());
   LOG_DBG("OTA", "Firmware URL: %s", otaUrl.c_str());
   return OK;
 }
