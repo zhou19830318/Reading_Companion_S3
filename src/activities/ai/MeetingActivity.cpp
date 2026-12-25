@@ -8,6 +8,9 @@
 #include <Memory.h>
 #include <WiFi.h>
 #include <WifiIdleManager.h>
+#include <esp_heap_caps.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
 
 #include <algorithm>
 #include <cstdio>
@@ -31,7 +34,10 @@ bool MeetingActivity::injectAudioBegin() {
   if (activeInstance_ == nullptr) return false;
   MeetingActivity& self = *activeInstance_;
   if (self.state_ != State::Recording || self.externalAudio_ || !self.relay_) return false;
-  if (MIC.isActive()) MIC.end();  // the upload replaces the microphone
+  // The upload replaces the microphone: stop the capture task before MIC.end()
+  // so it cannot read a torn-down I2S channel.
+  self.stopCaptureTask();
+  self.releaseCaptureBuffers();
   self.externalAudio_ = true;
   LOG_INF("MTG", "external PCM capture armed");
   return true;
@@ -71,12 +77,12 @@ void MeetingActivity::onEnter() {
 }
 
 void MeetingActivity::onExit() {
-  if (MIC.isActive()) MIC.end();
+  stopCaptureTask();
+  releaseCaptureBuffers();
   if (relay_) {
     relay_->close();
     relay_.reset();
   }
-  pcm_.reset();
   externalAudio_ = false;
   if (activeInstance_ == this) activeInstance_ = nullptr;
   releaseRadio();
@@ -158,12 +164,12 @@ bool MeetingActivity::hasRelayConfig() const {
 
 void MeetingActivity::showError() {
   LOG_ERR("MTG", "meeting assistant failed");
-  if (MIC.isActive()) MIC.end();
+  stopCaptureTask();
+  releaseCaptureBuffers();
   if (relay_) {
     relay_->close();
     relay_.reset();
   }
-  pcm_.reset();
   releaseRadio();
   emptyResult_ = false;
   state_ = State::Error;
@@ -173,12 +179,12 @@ void MeetingActivity::showError() {
 void MeetingActivity::showEmpty() {
   // Silence is not a relay failure: keep the retry screen but say what happened.
   LOG_INF("MTG", "no speech captured");
-  if (MIC.isActive()) MIC.end();
+  stopCaptureTask();
+  releaseCaptureBuffers();
   if (relay_) {
     relay_->close();
     relay_.reset();
   }
-  pcm_.reset();
   releaseRadio();
   emptyResult_ = true;
   state_ = State::Error;
@@ -225,6 +231,7 @@ void MeetingActivity::startMeeting() {
   lastMarkMinute_ = 0;
   page_ = 0;
   relayDirty_ = false;
+  ringOverflowLogged_ = false;
   holdRadio();
 
   relay_ = makeUniqueNoThrow<VoiceRelay::Client>();
@@ -254,6 +261,19 @@ void MeetingActivity::beginCapture() {
     showError();
     return;
   }
+  ring_ = static_cast<int16_t*>(heap_caps_malloc(CAPTURE_RING_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  if (ring_ == nullptr) {
+    LOG_ERR("MTG", "OOM: %u byte capture ring", static_cast<unsigned>(CAPTURE_RING_BYTES));
+    showError();
+    return;
+  }
+  ringHead_.store(0, std::memory_order_relaxed);
+  ringTail_.store(0, std::memory_order_relaxed);
+  ringDropped_.store(0, std::memory_order_relaxed);
+  ringOverflowLogged_ = false;
+  captureStop_.store(false, std::memory_order_relaxed);
+  captureDone_.store(false, std::memory_order_relaxed);
+  captureError_.store(false, std::memory_order_relaxed);
   state_ = State::Recording;
   externalAudio_ = false;
   startedAtMs_ = millis();
@@ -270,6 +290,106 @@ void MeetingActivity::beginCapture() {
     showError();
     return;
   }
+  TaskHandle_t handle = nullptr;
+  if (xTaskCreate(&MeetingActivity::captureTaskTrampoline, "MtgCap", CAPTURE_TASK_STACK_BYTES, this, 2, &handle) !=
+      pdPASS) {
+    LOG_ERR("MTG", "capture task create failed (stack=%u largest=%u)", static_cast<unsigned>(CAPTURE_TASK_STACK_BYTES),
+            static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)));
+    showError();
+    return;
+  }
+  captureTask_ = handle;
+  LOG_INF("MTG", "recording: capture task started, ring %u samples (%u s)", static_cast<unsigned>(CAPTURE_RING_SAMPLES),
+          static_cast<unsigned>(CAPTURE_RING_SAMPLES / HalMicrophone::SAMPLE_RATE));
+}
+
+void MeetingActivity::captureTaskTrampoline(void* ctx) { static_cast<MeetingActivity*>(ctx)->captureTaskMain(); }
+
+void MeetingActivity::captureTaskMain() {
+  int16_t* chunk = pcm_.get();
+  while (!captureStop_.load(std::memory_order_acquire)) {
+    size_t samples = 0;
+    if (!MIC.read(chunk, PCM_CHUNK_SAMPLES, samples)) {
+      if (!captureStop_.load(std::memory_order_acquire)) {
+        LOG_ERR("MTG", "microphone read failed in capture task");
+        captureError_.store(true, std::memory_order_release);
+      }
+      break;
+    }
+    if (samples == 0) {
+      vTaskDelay(pdMS_TO_TICKS(1));
+      continue;
+    }
+    const uint32_t head = ringHead_.load(std::memory_order_relaxed);
+    const uint32_t tail = ringTail_.load(std::memory_order_acquire);
+    const uint32_t used = head - tail;
+    const uint32_t freeSamples = static_cast<uint32_t>(CAPTURE_RING_SAMPLES) - used;
+    size_t toWrite = samples;
+    if (toWrite > freeSamples) {
+      // Ring full during a long send stall: keep the old audio and count the
+      // loss (the main loop logs it once at the next observation).
+      ringDropped_.fetch_add(static_cast<uint32_t>(toWrite - freeSamples), std::memory_order_relaxed);
+      toWrite = freeSamples;
+    }
+    if (toWrite == 0) continue;
+    const size_t first = std::min<size_t>(toWrite, CAPTURE_RING_SAMPLES - (head & CAPTURE_RING_MASK));
+    memcpy(ring_ + (head & CAPTURE_RING_MASK), chunk, first * sizeof(int16_t));
+    if (toWrite > first) {
+      memcpy(ring_, chunk + first, (toWrite - first) * sizeof(int16_t));
+    }
+    ringHead_.store(head + static_cast<uint32_t>(toWrite), std::memory_order_release);
+  }
+  captureDone_.store(true, std::memory_order_release);
+  vTaskDelete(nullptr);
+}
+
+void MeetingActivity::stopCaptureTask() {
+  captureStop_.store(true, std::memory_order_release);
+  if (captureTask_ != nullptr) {
+    // HalMicrophone::read is bounded by its 200 ms driver timeout; give the
+    // task 500 ms to leave it before forcing deletion.
+    for (int i = 0; i < 50 && !captureDone_.load(std::memory_order_acquire); ++i) {
+      vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    if (!captureDone_.load(std::memory_order_acquire)) {
+      LOG_ERR("MTG", "capture task stop timeout");
+      vTaskDelete(static_cast<TaskHandle_t>(captureTask_));
+    }
+    captureTask_ = nullptr;
+    LOG_INF("MTG", "capture task stopped");
+  }
+  if (MIC.isActive()) MIC.end();
+}
+
+void MeetingActivity::releaseCaptureBuffers() {
+  if (ring_ != nullptr) {
+    heap_caps_free(ring_);
+    ring_ = nullptr;
+  }
+  ringHead_.store(0, std::memory_order_relaxed);
+  ringTail_.store(0, std::memory_order_relaxed);
+  ringDropped_.store(0, std::memory_order_relaxed);
+  pcm_.reset();
+}
+
+bool MeetingActivity::drainRingToRelay() {
+  if (ring_ == nullptr) return true;
+  if (relay_ == nullptr || relay_->state() != VoiceRelay::Client::State::Active) return false;
+  uint32_t tail = ringTail_.load(std::memory_order_relaxed);
+  const uint32_t head = ringHead_.load(std::memory_order_acquire);
+  while (tail != head) {
+    const uint32_t available = head - tail;
+    const uint32_t contiguous = static_cast<uint32_t>(CAPTURE_RING_SAMPLES) - (tail & CAPTURE_RING_MASK);
+    const uint32_t sendCount = std::min<uint32_t>({available, contiguous, static_cast<uint32_t>(PCM_CHUNK_SAMPLES)});
+    if (!relay_->sendAudio(reinterpret_cast<const uint8_t*>(ring_ + (tail & CAPTURE_RING_MASK)),
+                           static_cast<size_t>(sendCount) * sizeof(int16_t))) {
+      ringTail_.store(tail, std::memory_order_release);
+      return false;
+    }
+    tail += sendCount;
+    ringTail_.store(tail, std::memory_order_release);
+  }
+  return true;
 }
 
 void MeetingActivity::noteMinute() {
@@ -285,7 +405,21 @@ void MeetingActivity::noteMinute() {
 }
 
 void MeetingActivity::stopCapture() {
-  if (MIC.isActive()) MIC.end();
+  stopCaptureTask();
+  const uint32_t dropped = ringDropped_.load(std::memory_order_relaxed);
+  if (dropped > 0) {
+    LOG_ERR("MTG", "capture ring overflow: dropped %u samples (%u ms)", static_cast<unsigned>(dropped),
+            static_cast<unsigned>(dropped * 1000ULL / HalMicrophone::SAMPLE_RATE));
+  }
+  // MIC is off now, so flushing the remaining ring cannot starve capture.
+  // Only send audio.end once every buffered sample reached the client.
+  if (relay_ && relay_->state() == VoiceRelay::Client::State::Active) {
+    if (!drainRingToRelay()) {
+      showError();
+      return;
+    }
+  }
+  releaseCaptureBuffers();
   if (transcript_.size() > lastMarkSize_) {
     const auto stamp = static_cast<uint16_t>(std::min<uint32_t>((millis() - startedAtMs_) / MINUTE_MS, 0xFFFF));
     // The tail of the current minute extends that minute's segment instead of
@@ -316,7 +450,8 @@ void MeetingActivity::finishSummary() {
 }
 
 void MeetingActivity::cancelAndExit() {
-  if (MIC.isActive()) MIC.end();
+  stopCaptureTask();
+  releaseCaptureBuffers();
   if (relay_) {
     relay_->close();
     relay_.reset();
@@ -422,11 +557,19 @@ void MeetingActivity::loop() {
         showError();
         return;
       }
-      if (!externalAudio_) {
-        size_t samples = 0;
-        if (MIC.read(pcm_.get(), PCM_CHUNK_SAMPLES, samples) && samples > 0) {
-          relay_->sendAudio(reinterpret_cast<const uint8_t*>(pcm_.get()), samples * sizeof(int16_t));
-        }
+      if (captureError_.load(std::memory_order_acquire)) {
+        showError();
+        return;
+      }
+      if (!drainRingToRelay()) {
+        showError();
+        return;
+      }
+      const uint32_t dropped = ringDropped_.load(std::memory_order_relaxed);
+      if (dropped > 0 && !ringOverflowLogged_) {
+        ringOverflowLogged_ = true;
+        LOG_ERR("MTG", "capture ring overflow: dropped %u samples (%u ms)", static_cast<unsigned>(dropped),
+                static_cast<unsigned>(dropped * 1000ULL / HalMicrophone::SAMPLE_RATE));
       }
       noteMinute();
       if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {

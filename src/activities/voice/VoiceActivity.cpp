@@ -15,6 +15,7 @@
 #include <Logging.h>
 #include <Memory.h>
 #include <NoteStore.h>
+#include <PlainText.h>
 #include <SyncCodec.h>
 #include <SyncOutbox.h>
 #include <TtsPlayer.h>
@@ -562,7 +563,9 @@ void VoiceActivity::startRelayRound() {
   // The wake overlay is always a spoken command round: manual-send mode is a
   // typing/chat screen setting and must not park a wake command in Review.
   relayDictationRound_ = dictationMode() || (!dictationMode() && SETTINGS.voiceAutoSend == 0 && !overlay_);
-  const char* mode = relayDictationRound_ ? "dictation" : nullptr;
+  // "review": the manual-send chat screen. The relay still runs device commands
+  // right away; only dictation into a note or keyboard must never execute them.
+  const char* mode = relayDictationRound_ ? (dictationMode() ? "dictation" : "review") : nullptr;
   if (!relay_->start(CLOUD_CFG.relayUrl, CLOUD_CFG.relayToken, CLOUD_CFG.relayDeviceId, mode)) {
     LOG_ERR("VOICE", "relay start rejected (%u)", static_cast<unsigned>(relay_->transportError()));
     relayRound_ = false;
@@ -573,6 +576,11 @@ void VoiceActivity::startRelayRound() {
 }
 
 void VoiceActivity::pumpRelayCapture() {
+  // Never write to the WebSocket while the capture can still lose samples:
+  // sendBIN can block for ~1 s on a TCP retransmit, and the I2S DMA ring is
+  // only a few ms deep. The capture buffer holds the PCM until Complete, then
+  // Sending / dictationPoll flush the whole backlog after MIC.end().
+  if (recorder_.isActive()) return;
   if (relay_ == nullptr || relay_->state() != VoiceRelay::Client::State::Active) return;
   const size_t total = recorder_.samples();
   if (total <= relaySentSamples_) return;
@@ -804,6 +812,9 @@ bool VoiceActivity::twinStopPlayback() {
 }
 
 void VoiceActivity::settleRelaySuccess() {
+  // A reply in a manual-send round means the transcript was a device command
+  // and the relay has already run it: settle it like a normal round.
+  if (relayDictationRound_ && !dictationMode() && relayReplyLen_ > 0) relayDictationRound_ = false;
   if (relayDictationRound_) {
     // A dictation round has no LLM half: session.done means the accumulated
     // transcript is final. Note/question mode hands it to the keyboard;
@@ -826,6 +837,16 @@ void VoiceActivity::settleRelaySuccess() {
       requestUpdate();
     }
     return;
+  }
+  // The voice WebSocket returns LLM text verbatim; unlike ChatClient it had
+  // no plain-text pass, so Markdown markers reached the panel, history and TTS.
+  if (relayReplyLen_ > 0) {
+    const size_t rawReplyBytes = relayReplyLen_;
+    relayReplyLen_ = PlainText::stripMarkdown(relayReply_, relayReplyLen_);
+    if (relayReplyLen_ != rawReplyBytes) {
+      LOG_INF("VOICE", "reply markdown stripped: %u -> %u bytes", static_cast<unsigned>(rawReplyBytes),
+              static_cast<unsigned>(relayReplyLen_));
+    }
   }
   if (relayReplyLen_ == 0) {
     relayFailed(tr(STR_VOICE_RELAY_FAILED));
@@ -892,11 +913,12 @@ void VoiceActivity::loopRelaySending() {
     return;
   }
   if (!relayEndSent_) {
-    // Capture finished while the dial was still handshaking: flush the tail
-    // first (the client gates on Active), then end the audio — the relay's
-    // live ASR never missed a sample because the PCM cursor caught up here.
+    // Capture is over (MIC already stopped), so flushing the whole buffered
+    // PCM here cannot starve the I2S ring. Only end the audio once every
+    // captured sample has been handed to the client: if the dial is still
+    // handshaking or a write is deferred, stay in Sending and retry next pass.
     pumpRelayCapture();
-    if (relay_->state() == VoiceRelay::Client::State::Active) {
+    if (relay_->state() == VoiceRelay::Client::State::Active && relaySentSamples_ >= recorder_.samples()) {
       const char* reason = recorder_.isExternal()       ? "web_ptt"
                            : recorder_.endedBySilence() ? "vad_silence"
                                                         : "duration_cap";
@@ -1299,6 +1321,11 @@ bool VoiceActivity::dictationStart() {
   // in the keyboard's loop) before the mic is powered.
   recorder_.setVadThreshold(VAD_RMS_THRESHOLD);
   if (!recorder_.begin(HalMicrophone::SAMPLE_RATE, MAX_RECORD_SECONDS, SILENCE_STOP_MS)) {
+    // Close the session armed above: its session.start is deferred until after
+    // capture, so leaving the client in Connecting would reject the next
+    // dictationStart().
+    relayClose();
+    dictationRelay_ = false;
     dictationError_ = recorder_.error() == Voice::Recorder::Error::Alloc ? tr(STR_MIC_OOM) : tr(STR_MIC_UNAVAILABLE);
     dictationState_ = DictationState::Failed;
     return false;
@@ -1314,19 +1341,44 @@ VoiceActivity::DictationState VoiceActivity::dictationPoll() {
   // The capture completes exactly once; poll it only while it is live, or a
   // post-Complete pass would read NotStarted and fail a round that is merely
   // waiting on session.done.
+  if (recorder_.isActive()) {
+    const Voice::Recorder::Event captureEvent = recorder_.poll();
+    switch (captureEvent) {
+      case Voice::Recorder::Event::Recording:
+        break;
+      case Voice::Recorder::Event::Complete:
+        break;
+      case Voice::Recorder::Event::NoAudio:
+        if (dictationRelay_) {
+          relayClose();
+          dictationRelay_ = false;
+        }
+        dictationError_ = tr(STR_MIC_UNAVAILABLE);
+        recorder_.close();
+        dictationState_ = DictationState::Failed;
+        return dictationState_;
+      case Voice::Recorder::Event::ReadFailed:
+      case Voice::Recorder::Event::NotStarted:
+        if (dictationRelay_) {
+          relayClose();
+          dictationRelay_ = false;
+        }
+        dictationError_ = tr(STR_MIC_READ_FAILED);
+        recorder_.close();
+        dictationState_ = DictationState::Failed;
+        return dictationState_;
+    }
+  }
   const bool captureLive = recorder_.isActive();
-  Voice::Recorder::Event captureEvent = Voice::Recorder::Event::Recording;
-  if (captureLive) captureEvent = recorder_.poll();
 
   if (dictationRelay_) {
-    if (relay_ != nullptr) {
-      // Same rule as loop(): a cold dial is deferred until the capture ends —
-      // a dial pass blocks ~0.9 s and starves the 8 ms I2S ring. Warm sockets
-      // never dial here, and the post-capture section below completes a dial
-      // that was deferred.
-      if (!captureLive || !relay_->dialing()) relay_->poll();
-      pumpRelayCapture();
-    }
+    // While capture is live, never poll or write the relay WebSocket: a dial
+    // pass blocks ~0.9 s and sendBIN can block ~1 s on a TCP retransmit, both
+    // of which starve the I2S ring. The recorder buffer holds the PCM; the
+    // post-capture path below flushes it after MIC.end(). This also defers a
+    // queued warm session.start to the post-capture phase, so it cannot block
+    // the capture either.
+    if (!captureLive && relay_ != nullptr) relay_->poll();
     if (relay_ == nullptr || relayError_ || relay_->state() == VoiceRelay::Client::State::Failed) {
       // The relay is the only STT backend: fail the round under the keyboard.
       LOG_ERR("VOICE", "dictation relay failed: %u", static_cast<unsigned>(relayErrorCode_));
@@ -1339,35 +1391,20 @@ VoiceActivity::DictationState VoiceActivity::dictationPoll() {
     }
   }
 
-  if (captureLive) {
-    switch (captureEvent) {
-      case Voice::Recorder::Event::Recording:
-        return DictationState::Recording;
-      case Voice::Recorder::Event::NoAudio:
-        dictationError_ = tr(STR_MIC_UNAVAILABLE);
-        recorder_.close();
-        dictationState_ = DictationState::Failed;
-        return dictationState_;
-      case Voice::Recorder::Event::ReadFailed:
-      case Voice::Recorder::Event::NotStarted:
-        dictationError_ = tr(STR_MIC_READ_FAILED);
-        recorder_.close();
-        dictationState_ = DictationState::Failed;
-        return dictationState_;
-      case Voice::Recorder::Event::Complete:
-        break;
-    }
-  }
+  if (captureLive) return DictationState::Recording;
 
   if (dictationRelay_) {
-    // Capture over, the relay still owes a session: flush the tail once Active
-    // (the handshake can arrive after the capture ended), send audio.end, then
-    // wait for session.done. The transcription lands in transcript_ through the
-    // same AsrFinal handler the panel round uses.
+    // Capture over, the relay still owes a session: flush the whole buffered
+    // PCM once Active, send audio.end only after the cursor reached the end,
+    // then wait for session.done. The transcription lands in transcript_
+    // through the same AsrFinal handler the panel round uses.
     if (!dictationRelayEndSent_) {
-      if (relay_ != nullptr && relay_->state() == VoiceRelay::Client::State::Active) {
-        const char* reason = recorder_.endedBySilence() ? "vad_silence" : "duration_cap";
-        if (relay_->finishAudio(reason)) dictationRelayEndSent_ = true;
+      if (relay_ != nullptr) {
+        pumpRelayCapture();
+        if (relay_->state() == VoiceRelay::Client::State::Active && relaySentSamples_ >= recorder_.samples()) {
+          const char* reason = recorder_.endedBySilence() ? "vad_silence" : "duration_cap";
+          if (relay_->finishAudio(reason)) dictationRelayEndSent_ = true;
+        }
       }
       return DictationState::Recording;
     }
@@ -1480,14 +1517,12 @@ void VoiceActivity::saveQuickNote() {
 }
 
 void VoiceActivity::loop() {
-  // The relay client is polled every pass; before its first start() poll()
-  // guards on nullptr/Idle internally. While the capture is live this pass
-  // must only feed the microphone: a WS dial blocks it for ~0.9 s and starves
-  // the recorder's 8 ms I2S ring, so a cold dial is deferred until the capture
-  // ends. Warm sockets never dial here, and the relay flushes the buffered PCM
-  // once it connects.
-  const bool captureLive = state_ == State::Listening;
-  if (relay_ != nullptr && !(captureLive && relay_->dialing())) relay_->poll();
+  // Never touch the relay socket while a capture is live: both a WS dial
+  // (~0.9 s) and a sendBIN blocked on a TCP retransmit (~1 s) starve the
+  // few-ms I2S ring and drop speech. The recorder buffer holds the whole capture;
+  // Sending / dictationPoll flush it after MIC.end(). Outside a capture poll()
+  // keeps warm sockets alive and receives events.
+  if (relay_ != nullptr && !recorder_.isActive()) relay_->poll();
 
   // Chapter discussion armed auto-start: the screen painted its idle frame in
   // onEnter, so this tick can paint the listening frame and power the mic.
@@ -1731,10 +1766,9 @@ void VoiceActivity::loop() {
   if (state_ == State::Listening) {
     const Voice::Recorder::Event captureEvent = recorder_.poll();
     if (relayRound_) {
-      pumpRelayCapture();  // streams what poll() just appended, once Active
-      // The error-event flag first: a server error also parks the client at
-      // Failed, and its reason mapping beats the transport fallback's generic
-      // message (transport failures leave relayError_ false).
+      // No relay writes during capture. Polls were also paused, so error
+      // events can only be left over from before startRecording(); surface
+      // them instead of starting a Sending round that cannot succeed.
       if (relayError_) {
         handleRelayErrorEvent();
         return;

@@ -173,3 +173,41 @@ def test_transcript_sanitizer_removes_sensevoice_decorations():
     assert sanitize_transcript("看天气") == "看天气"
     assert sanitize_transcript("  <|zh|>你好  世界 😊 ") == "你好 世界"
     assert sanitize_transcript(None) == ""
+
+
+@pytest.mark.asyncio
+async def test_review_mode_runs_a_device_command_without_waiting_for_confirm():
+    async def handler(device_id: str, text: str) -> str:
+        return "已打开《三体》。"
+
+    h = Harness(handler=handler, asr_text="打开三体。")
+    h.mode = "review"
+    session = await h.run_session()
+    assert session.state == SessionState.DONE
+    assert session._llm_task is None
+    assert next(f for f in h.frames if f["type"] == "llm.final")["text"] == "已打开《三体》。"
+
+
+@pytest.mark.asyncio
+async def test_review_mode_stops_at_the_transcript_for_questions():
+    async def handler(device_id: str, text: str) -> None:
+        return None
+
+    h = Harness(handler=handler, asr_text="这本书讲了什么")
+    h.mode = "review"
+    session = await h.run_session()
+    assert session.state == SessionState.DONE
+    assert session._llm_task is None
+    assert "llm.delta" not in h.types()
+    assert h.types()[-1] == "session.done"
+
+
+@pytest.mark.asyncio
+async def test_dictation_never_executes_commands():
+    async def handler(device_id: str, text: str) -> str:
+        raise AssertionError("dictated text must not reach the device")
+
+    h = Harness(handler=handler, asr_text="打开三体")
+    h.mode = "dictation"
+    session = await h.run_session()
+    assert session.state == SessionState.DONE

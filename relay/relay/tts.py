@@ -26,12 +26,15 @@ why it is off instead of the process failing at import time.
 from __future__ import annotations
 
 import asyncio
+import html
 import logging
+import re
 from collections import OrderedDict
 from collections.abc import AsyncIterator
 
 from . import metrics
 from .config import Settings
+from .transcript import strip_symbols
 
 log = logging.getLogger("relay.tts")
 
@@ -81,6 +84,121 @@ def voice_for(settings: Settings, lang: str) -> str:
     word inside a Chinese page must still be spoken by the English voice.
     """
     return settings.tts_voice_en if str(lang).lower().startswith("en") else settings.tts_voice_zh
+
+
+_FENCE_RE = re.compile(r"^[ \t]*(?:`{3,}|~{3,})")
+_HEADING_RE = re.compile(r"^[ \t]{0,3}#{1,6}(?:[ \t]+|$)")
+_QUOTE_RE = re.compile(r"^[ \t]{0,3}>[ \t]?")
+_BULLET_RE = re.compile(r"^[ \t]*(?:[-*+]|[•●▪◦])[ \t]+")
+_HR_RE = re.compile(r"^[ \t]{0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$")
+_SETEXT_RE = re.compile(r"^[ \t]{0,3}(?:=+|-+)[ \t]*$")
+_TABLE_SEP_RE = re.compile(r"^[ \t]*\|?[ \t]*:?-{3,}:?[ \t]*(?:\|[ \t]*:?-{3,}:?[ \t]*)+\|?[ \t]*$")
+_REF_DEF_RE = re.compile(r"^[ \t]*\[[^\]]+\]:[ \t]*\S.*$")
+_IMAGE_RE = re.compile(r"!\[([^\]]*)\]\([^)]*\)")
+_LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]*\)")
+_REF_LINK_RE = re.compile(r"\[([^\]]+)\]\[[^\]]*\]")
+_HTML_BR_RE = re.compile(r"<br\s*/?>", re.IGNORECASE)
+_HTML_TAG_RE = re.compile(r"</?[A-Za-z][^>]*>")
+
+
+def _is_space(ch: str) -> bool:
+    return ch in " \t\r"
+
+
+def _is_ascii_alnum(ch: str) -> bool:
+    return ("0" <= ch <= "9") or ("a" <= ch <= "z") or ("A" <= ch <= "Z")
+
+
+def _is_boundary(ch: str) -> bool:
+    if ch == "" or ch.isspace():
+        return True
+    # Treat CJK and other non-ASCII prose characters as word boundaries so
+    # Chinese emphasis such as 这是*重点*文字 loses its markers.
+    if ord(ch) > 0x7F:
+        return True
+    return ch in ",.;:!?\"'()[]<>/-_"
+
+
+def _opens_marker(prev: str, nxt: str, marker: str) -> bool:
+    if not nxt or nxt.isspace() or not _is_boundary(prev):
+        return False
+    return _is_ascii_alnum(nxt) if marker == "_" else True
+
+
+def _closes_marker(prev: str, nxt: str, marker: str) -> bool:
+    if not prev or prev.isspace():
+        return False
+    if nxt and not _is_boundary(nxt):
+        return False
+    return _is_ascii_alnum(prev) if marker == "_" else True
+
+
+def _strip_inline_markers(line: str) -> str:
+    """Drop inline code/emphasis markers while keeping arithmetic stars."""
+    out: list[str] = []
+    i = 0
+    n = len(line)
+    while i < n:
+        ch = line[i]
+        if ch == "`":
+            i += 1
+            continue
+        if ch in "*_~":
+            j = i + 1
+            while j < n and line[j] == ch:
+                j += 1
+            if j - i >= 2:
+                i = j
+                continue
+            prev = line[i - 1] if i > 0 else ""
+            nxt = line[i + 1] if i + 1 < n else ""
+            if ch != "~" and (_opens_marker(prev, nxt, ch) or _closes_marker(prev, nxt, ch)):
+                i += 1
+                continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def strip_markdown(text: str) -> str:
+    """Turn model Markdown into plain text suitable for speech synthesis.
+
+    The LLM is asked for spoken prose, but may still return Markdown. TTS must
+    never vocalise markup markers, links, tables or emoji, so strip them here
+    before splitting into synthesis segments.
+    """
+    if not text:
+        return ""
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    text = _HTML_BR_RE.sub("\n", text)
+    text = _HTML_TAG_RE.sub("", text)
+    text = _IMAGE_RE.sub(r"\1", text)
+    text = _LINK_RE.sub(r"\1", text)
+    text = _REF_LINK_RE.sub(r"\1", text)
+    text = html.unescape(text)
+
+    lines: list[str] = []
+    for raw_line in text.split("\n"):
+        line = raw_line
+        if (
+            _FENCE_RE.match(line)
+            or _HR_RE.match(line)
+            or _SETEXT_RE.match(line)
+            or _REF_DEF_RE.match(line)
+            or _TABLE_SEP_RE.match(line)
+        ):
+            continue
+        while _QUOTE_RE.match(line):
+            line = _QUOTE_RE.sub("", line, count=1)
+        line = _HEADING_RE.sub("", line, count=1)
+        line = _BULLET_RE.sub("", line, count=1)
+        line = line.replace("|", " ")
+        line = _strip_inline_markers(line)
+        line = strip_symbols(line)
+        lines.append(line.rstrip())
+
+    out = "\n".join(lines).strip()
+    return re.sub(r"\n{3,}", "\n\n", out)
 
 
 def normalize_text(text: str) -> str:
@@ -259,7 +377,7 @@ def _cache_store(voice: str, text: str, pcm: bytes, settings: Settings) -> None:
 
 def prepare(text: str, settings: Settings) -> tuple[str, bool]:
     """Normalise and cap the text. Returns (speakable text, was_truncated)."""
-    cleaned = normalize_text(text)
+    cleaned = normalize_text(strip_markdown(text))
     truncated = len(cleaned) > settings.tts_max_chars
     return (cleaned[: settings.tts_max_chars] if truncated else cleaned), truncated
 

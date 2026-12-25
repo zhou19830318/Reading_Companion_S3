@@ -259,10 +259,12 @@ class VoiceActivity final : public Activity {
   void sendTextToRelay();
 
   // ── Voice Relay (the only backend) ────────────────────────────────────
-  // The captured PCM is streamed live; the transcript and reply arrive as
-  // events. Manual mode uses the same stream in dictation mode, then sends the
-  // reviewed text as a blocking /api/v1/chat round. Any relay failure ends the
-  // round with a reason on screen — there is no fallback backend.
+  // The captured PCM stays in the recorder buffer until MIC.end(), then is
+  // uploaded in one batch so a blocking WebSocket write can never starve the
+  // I2S ring; the transcript and reply arrive as events. Manual mode uses the
+  // same stream in dictation mode, then sends the reviewed text as a blocking
+  // /api/v1/chat round. Any relay failure ends the round with a reason on
+  // screen — there is no fallback backend.
   bool relayConfigured();
   // Note mode / custom-question mode: the transcript is handed to the keyboard
   // instead of the chat. Dictation rounds use the relay's STT-only pipeline.

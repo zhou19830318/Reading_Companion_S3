@@ -30,10 +30,15 @@ def _is_symbol(ch: str) -> bool:
     return category in ("So", "Cf")  # other symbols, format/ZWJ controls
 
 
+def strip_symbols(text: str) -> str:
+    """Remove display-decoration symbols and variation selectors."""
+    return "".join(ch for ch in text if not _is_symbol(ch))
+
+
 def sanitize_transcript(text: object) -> str:
     """Remove ASR tags, emoji and join/format controls; collapse whitespace."""
     if not isinstance(text, str):
         return ""
     cleaned = _SPECIAL_TAG_RE.sub("", text)
-    out = "".join(ch for ch in cleaned if not _is_symbol(ch))
+    out = strip_symbols(cleaned)
     return _SPACE_RE.sub(" ", out).strip()

@@ -52,6 +52,32 @@ def test_normalize_collapses_layout_breaks_and_drops_controls():
     assert tts.normalize_text("bell\x07here") == "bellhere"
 
 
+def test_prepare_removes_markdown_and_symbols_for_speech():
+    settings = get_settings()
+    text = (
+        "## 今日计划\n"
+        "- **读书** 30 分钟\n"
+        "- 用 `snprintf` 构造，见 [说明](https://example.com)😊\n"
+        "1. *三体*\n"
+        "> 引用\n"
+        "---\n"
+        "```cpp\nint x = 1;\n```\n"
+        "| 名称 | 数值 |\n|---|---|\n| 一 | 二 |"
+    )
+    spoken, truncated = tts.prepare(text, settings)
+    assert truncated is False
+    assert spoken == (
+        "今日计划 读书 30 分钟 用 snprintf 构造，见 说明 "
+        "1. 三体 引用 int x = 1; 名称 数值 一 二"
+    )
+
+
+def test_prepare_keeps_prose_stars_and_underscores():
+    settings = get_settings()
+    spoken, _ = tts.prepare("2 * 3 = 6，改名 file_name_here 即可。", settings)
+    assert spoken == "2 * 3 = 6，改名 file_name_here 即可。"
+
+
 def test_segment_text_prefers_sentence_then_clause_breaks():
     text = "春风又绿江南岸。" * 4
     segments = tts.segment_text(text, limit=10)

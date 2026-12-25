@@ -80,7 +80,11 @@ class Settings(BaseSettings):
     llm_model: str = Field("qwen3.8-flash", alias="LLM_MODEL")
     llm_base_url: str = Field("", alias="LLM_BASE_URL")
     llm_system_prompt: str = Field(
-        "你是一个阅读伴侣，回答简洁自然，面向朗读场景。",
+        "你是一个阅读伴侣，回答简洁自然，面向语音朗读。"
+        "只输出可以直接朗读的纯文本口语："
+        "不要使用 Markdown、星号、井号、反引号、列表符号、代码块、表格或链接，"
+        "不要输出表情符号、颜文字或括号动作描写；"
+        "需要分点时用自然的连接词和句号表达。",
         alias="LLM_SYSTEM_PROMPT",
     )
     # mode="dict" on /api/v1/chat: dictionary entries for the reader's

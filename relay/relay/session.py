@@ -347,7 +347,7 @@ class VoiceSession:
         # before any LLM call. Only relay mode takes this path; dictation and
         # meeting semantics are unchanged. Any handler exception falls back to
         # the existing LLM pipeline.
-        if self.mode == "relay" and self._command_handler is not None:
+        if self.mode in ("relay", "review") and self._command_handler is not None:
             decision: str | None = None
             try:
                 decision = await self._command_handler(self.device_id, self._transcript or "")
@@ -359,6 +359,10 @@ class VoiceSession:
                     extra={"requestId": self.request_id, "error": type(exc).__name__},
                 )
                 decision = None
+            log.info(
+                "voice command routing",
+                extra={"requestId": self.request_id, "mode": self.mode, "handled": decision is not None},
+            )
             if decision is not None:
                 if not self._transition(SessionState.LLM_RUNNING):
                     return
@@ -373,6 +377,10 @@ class VoiceSession:
                 self._send(protocol.llm_final(self.request_id, self.session_id, decision, {}))
                 await self._finish("success")
                 return
+        if self.mode == "review":
+            # Not a device command: the device parks the transcript for Confirm.
+            await self._finish("success")
+            return
         self._start_llm(meeting=self.mode == "meeting")
 
     async def handle_cancel(self, msg: SessionCancel) -> None:
