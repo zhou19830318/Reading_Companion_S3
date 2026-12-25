@@ -13,6 +13,7 @@
 #include <memory>
 
 #include "OtaBootSwitch.h"
+#include "wakeword/WakeWordDetector.h"
 
 namespace firmware_flash {
 
@@ -40,6 +41,18 @@ struct ImageLayout {
   size_t appOffset = 0;
   size_t appSize = 0;
   bool merged = false;
+};
+
+// Validation and flashing run on the main task for tens of seconds. Pause the
+// wake-word task for that window: its I2S consumer otherwise spins on short
+// reads while flash cache is disabled and starves IDLE1 until the 30 s TWDT
+// reboots the device. Nested guards are safe (isSuspended tracks the owner).
+struct WakeWordPauseGuard {
+  const bool wasSuspended = WAKE_WORD.isSuspended();
+  WakeWordPauseGuard() { WAKE_WORD.suspend(); }
+  ~WakeWordPauseGuard() {
+    if (!wasSuspended) WAKE_WORD.resume();
+  }
 };
 
 Result detectImageLayout(HalFile& file, ImageLayout& layout) {
@@ -120,12 +133,15 @@ Result feedHashAndChecksum(HalFile& file, size_t length, uint8_t* xorAccum, mbed
       *xorAccum = acc;
     }
     remaining -= want;
+    // Let the idle task run on single-core C61 builds (TWDT checks IDLE0).
+    delay(1);
   }
   return Result::OK;
 }
 }  // namespace
 
 Result validateImageFile(const char* sdPath, size_t partitionSize) {
+  const WakeWordPauseGuard wakePause;
   HalFile file;
   if (!Storage.openFileForRead("FLASH", sdPath, file) || !file) {
     LOG_ERR("FLASH", "validate: open failed: %s", sdPath);
@@ -280,6 +296,7 @@ Result validateImageFile(const char* sdPath, size_t partitionSize) {
 }
 
 Result flashFromSdPath(const char* sdPath, ProgressCb onProgress, void* ctx, bool alreadyValidated) {
+  const WakeWordPauseGuard wakePause;
   // Resolve destination first so we can size-check during validation. The full image-integrity
   // pass below verifies header, segment table, XOR checksum and SHA256 trailer end-to-end before
   // we touch otadata, so a truncated/corrupted .bin can never become the next boot target.

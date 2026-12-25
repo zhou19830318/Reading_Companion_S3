@@ -55,7 +55,7 @@ def snapshot(version: int = 1, page: int = 3) -> dict:
         "event_id": "eval-snapshot-1",
         "observed_at": "2026-01-01T00:00:00Z",
         "device": {
-            "firmware_version": "1.19.6",
+            "firmware_version": "1.19.7",
             "board": "onepage-s3",
             "wifi": "connected",
             "battery_percent": 80,
