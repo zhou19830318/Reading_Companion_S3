@@ -62,6 +62,7 @@ class BookOutcome:
 
     reply: str | None = None
     plan: list[VoiceCommand] | None = None
+    follow_up: bool = False
 
 
 def book_label(query: str) -> str:
@@ -224,7 +225,7 @@ class BookIntent:
     def _ask(self, device_id: str, found: list[Book]) -> BookOutcome:
         self._pending[device_id] = (self._clock() + PENDING_TTL_SECONDS, found)
         choices = "；".join(f"第{n}本，{book.title}" for n, book in zip("一二三", found))
-        return BookOutcome(reply=f"找到{len(found)}本：{choices}。要打开第几本？")
+        return BookOutcome(reply=f"找到{len(found)}本：{choices}。要打开第几本？", follow_up=True)
 
     def _answer(self, said: str, found: list[Book]) -> BookOutcome | None:
         if _CANCEL.match(said):

@@ -213,6 +213,7 @@ sudo systemctl restart reading-companion-relay
 | 飞鸽传书消息库 | `RELAY_PIGEON_DIR`（默认 `run/pigeon`）；`PIGEON_MESSAGE_TTL_DAYS`（7）、`PIGEON_MAX_MESSAGES_PER_RECIPIENT`（100）、`PIGEON_MAX_TEXT_BYTES`（512）、`PIGEON_RATE_LIMIT_PER_MINUTE`（30）、`PIGEON_PRESENCE_TTL_SECONDS`（45） |
 | 服务端设备注册表 | `RELAY_DEVICE_DIR`（默认 `run/devices`；`devices.json` 存 Relay URL / Token，0600）。新增设备后注册表即成为设备鉴权权威 |
 | 行情超时/缓存 | `MARKET_TIMEOUT_S`（10）、`MARKET_QUOTE_TTL_S`（60）、`MARKET_CHART_TTL_S`（900）、`MARKET_STALE_S`（86400）。行情只读代理腾讯/Yahoo/CNBC；美股指数 1d 优先 CNBC，东方财富（WAF 会掐断云主机 IP）、腾讯、新浪依次兜底。无密钥；nginx 已代理 `/api/v1/markets/` |
+| 语音控制 / 数字孪生 | `TWIN_VOICE_COMMAND_WAIT_MS`（4000）、`TWIN_CONTROL_READY_WAIT_MS`（1500）、`TWIN_CONFIRMATION_TTL_SECONDS`（60）；`INTENT_ROUTER_ENABLED`、`INTENT_ROUTER_MAX_CHARS`（80）、`INTENT_ROUTER_TIMEOUT_SECONDS`（8.0）、`INTENT_ROUTER_MAX_TOKENS`（400）。敏感动作（删除书籍缓存、KOReader 账号/同步设置）在语音侧两阶段确认：确认绑定 `boot_id` 与稳定状态投影摘要（剔除 `device.audio_state`/`device.battery_percent`/`playback.tts`，变化时以 `voice.confirmation_stale` 拒绝并仅记录 `changedPaths`）；需要继续口述的回复在 `session.done` 带 `followUp=true` 触发设备自动续听；HTTP 未确认命令返回 `CONFIRMATION_REQUIRED` |
 
 字典数据随 release 发布（`DICT_SOURCE=local`），升级 release 即升级词库；改成 `DICT_SOURCE=llm` 可回退到模型生成卡片（可能有事实错误，不推荐）。
 
@@ -331,8 +332,12 @@ curl -s -H "Authorization: Bearer $TOKEN" -H "X-Device-Id: reading-companion-001
 5. 设备侧：填入 Relay URL / Device ID / Token 后，AI 助手能完成一轮
    录音 → 转写 → 回答；`/api/v1/device/config` 的 `features.pigeon` 等能力键
    与当前版本一致。
-6. 需要时跑 `tools/test_client.py`（协议）与 `tools/load_test.py`（并发）
-   回归；记录 relay release 时间戳、设备固件版本与结果。
+6. 需要时跑 `tools/test_client.py`（协议）、`tools/load_test.py`（并发）与
+   `pytest tests/test_voice_eval_baseline.py`（固定语音任务级基线）回归；记录
+   relay release 时间戳、设备固件版本与结果。真机语音测试只能经串口 PCM 注入
+   （`CMD:GO_VOICE` + `VOICE_RX_BUF`），不得用电脑扬声器/`paplay` 播报，并保持
+   `mode="review"`、`voiceAutoSend=0`，结束后回到 Home。复现步骤见
+   [docs/voice-eval-baseline.md](../docs/voice-eval-baseline.md)。
 
 部署成功不等于功能已验证：音频链路、TLS、功耗与弱网行为仍需真机复测；
 无法测试的项要在交付记录里明确写出。

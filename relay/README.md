@@ -145,6 +145,66 @@ Ask AI（阅读中提问）、字典/词汇卡片（`mode="dict"` / `mode="word"
 两者都未配置时端点拒绝。设备侧没有直连模型或其它后端的路径——
 relay 不可达即本轮失败，界面显示明确的错误文案。
 
+## 语音控制与数字孪生（twin）
+
+`WS /api/v1/voice/stream` 的 `relay`/`review` 模式在文本问答之前先走确定性快路径
+（`voice_commands.py` 命令表 + 本地书目拼音匹配）；未命中且像控制指令时才询问
+LLM 意图路由，且输出的每一步都必须通过 `tool_registry.py` 白名单与参数校验。
+设备投影是唯一事实来源：`boot_id` 与递归规范化后的稳定状态投影摘要
+（对 `device.state` 剔除 `device.audio_state`、`device.battery_percent`、
+`playback.tts` 后计算 SHA-256）标识同一份设备状态；`state_version` 仍用于
+fresh 校验与命令的 `expected_state_version`。写操作要求 fresh 状态，回复
+只根据设备 `command.result` 构造。`mode="review"` 不是逐命令确认：命中快路径的
+设备命令会立即执行；未命中的问题停在 Review，不调用 LLM。
+
+- **敏感动作两阶段确认**：`reader.delete_cache` 以及设置
+  `koUsername`/`koPassword`/`koServerUrl`（`SENSITIVE_SETTING_KEYS`）必须显式确认
+  （`command_requires_confirmation`）。语音先说“删除书籍缓存”时，relay 先校验并暂存
+  计划（不发送任何设备帧），同时保存清洗后的状态快照（仅字段路径、不含字段值），
+  回复“要……吗？请说‘确认’或‘取消’。”；随后说“确认”
+  （确认/确定执行/执行吧/yes 等）时，若暂存未过期、`boot_id` 未变化且稳定投影摘要
+  一致才执行；仅 `device.audio_state`/`device.battery_percent`/`playback.tts` 变化
+  （语音界面记录或播放 TTS 时的正常抖动）不会使确认失效，其他稳定字段变化
+  （如 `reader.page_index`、`reader.screen`）以 `voice.confirmation_stale` 拒绝，
+  审计只记录变化的字段路径（`changedPaths`），不含字段值。“取消”
+  （取消/算了/不用了/停止 等）清空暂存并走统一取消路径发送 `tts.stop`。TTL 由
+  `TWIN_CONFIRMATION_TTL_SECONDS` 控制（默认 60 s）；新指令覆盖旧暂存；服务重启会
+  丢弃内存中的待确认计划。确认后下发的 `command.request` 固定
+  `requires_confirmation=false`（固件把 `true` 视为拒绝而非弹窗），命令日志与审计仍
+  记录 `requires_confirmation=true`、`confirmed` 及 `voice.confirmation_*` 事件。
+  未经确认的 HTTP `POST /api/v1/twin/<device>/command` 同样在 relay 侧以
+  `CONFIRMATION_REQUIRED` 阻断，不落库、不下发。
+- **多轮续听**：当本轮回复需要用户继续口述（敏感动作确认提示、有待确认操作时的
+  低质量回复“没有听清，请说确认或取消。”、低质量澄清、书目多选提问、LLM 意图
+  路由的 `clarify`）且回复非空时，`session.done` 携带 `"followUp": true`。固件
+  解析该字段，在 TTS 播完后保持监听并自动开始下一轮录音（日志
+  `follow-up listening`），无需再次唤醒；TTS 播放期间不开麦，Back 会取消续听并
+  关闭界面，已执行命令或普通一问一答不带 `followUp`。串口 PCM 注入可在自动
+  续听已开录时直接接管该轮录音。服务端 `TwinService.handle_voice_turn` 返回
+  `VoiceTurnResult(reply, follow_up)`，`handle_voice_transcript` 保持返回
+  `str | None` 的兼容接口；HTTP `/api/v1/twin/<device>/voice` 也返回 `followUp`。
+- **低质量转写澄清**：`AsrResult` 当前没有置信度字段，relay 不伪造置信度。
+  `transcript.py::transcript_is_low_quality` 只依据可观测信号（空/纯符号/单字符/
+  重复字符/填充词或噪声）；检查在确定性快路径与书目意图之后执行，所以“停”等快路径
+  单字命令仍先命中。未命中时回复 `没有听清，请再说一遍。`（有待确认操作时为
+  `没有听清，请说确认或取消。`），不调用 LLM、不发送设备命令，并记录
+  `voice.clarification`。没有待确认操作却说“确认”时回复 `当前没有等待确认的操作。`。
+- **就绪等待与统一取消**：已知设备的控制连接或状态投影未就绪时，在
+  `TWIN_CONTROL_READY_WAIT_MS`（默认 1500 ms）内有界等待；恢复后记录
+  `voice.readiness_recovered`，超时按 `DEVICE_OFFLINE` / `STALE_STATE` 回复并记录
+  `voice.readiness_timeout`，不下发命令。从未上报过的设备立即失败。多步计划每一步前
+  都等待控制就绪与 fresh 状态，并用每设备取消代次在步骤之间中断（`voice.plan_cancelled`）；
+  独立“停止/取消”立即生效，组合计划自身的 stop 步不会取消后续步骤。
+- **分段时延与错误分类**：`session.done.latencyMs` 与 `/metrics`
+  `voice_latency_ms{stage}` 上报 `connect`、`asrFirstPartial`、`asrFinal`、
+  `llmFirstToken`、`llmFinal`、`visibleTotal`（没有发生的阶段不发字段；快路径会立即
+  标记 LLM 阶段为 0）。错误沿用 `ErrorCode`（如 `ASR_NO_SPEECH`），设备显示对应中文
+  错误。固定任务级评测基线与真机串口 PCM 复现方法见
+  [docs/voice-eval-baseline.md](../docs/voice-eval-baseline.md)。
+- 相关配置：`TWIN_VOICE_COMMAND_WAIT_MS`（默认 4000，单步等待设备结果）、
+  `TWIN_CONTROL_READY_WAIT_MS`（默认 1500）、`TWIN_CONFIRMATION_TTL_SECONDS`
+  （默认 60）；见 `deploy/voice-relay.env.example`。
+
 ## 字典卡片（离线数据）
 
 阅读器的字典卡片（`POST /api/v1/chat`，`mode="dict"`，由 `DictionaryActivity` 发送）

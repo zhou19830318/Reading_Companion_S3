@@ -34,6 +34,7 @@ from .protocol import (
 )
 from .providers import make_asr_provider, make_llm_provider
 from .providers.base import AsrProvider, LlmProvider, ProviderError
+from .voice_commands import VoiceTurnResult
 
 log = logging.getLogger("relay.session")
 
@@ -175,7 +176,7 @@ class VoiceSession:
         send_json: Callable[[str], None],
         start: SessionStart,
         on_finish: Callable[["VoiceSession"], None],
-        command_handler: Callable[[str, str], Awaitable[str | None]] | None = None,
+        command_handler: Callable[[str, str], Awaitable["str | VoiceTurnResult | None"]] | None = None,
         *,
         retrieval: retrieval_service.RetrievalService | None = None,
         client_address: str = "",
@@ -348,7 +349,7 @@ class VoiceSession:
         # meeting semantics are unchanged. Any handler exception falls back to
         # the existing LLM pipeline.
         if self.mode in ("relay", "review") and self._command_handler is not None:
-            decision: str | None = None
+            decision: str | VoiceTurnResult | None = None
             try:
                 decision = await self._command_handler(self.device_id, self._transcript or "")
             except asyncio.CancelledError:
@@ -359,11 +360,23 @@ class VoiceSession:
                     extra={"requestId": self.request_id, "error": type(exc).__name__},
                 )
                 decision = None
+            reply: str | None = None
+            follow_up = False
+            if isinstance(decision, VoiceTurnResult):
+                reply = decision.reply
+                follow_up = bool(decision.follow_up and reply is not None)
+            else:
+                reply = decision
             log.info(
                 "voice command routing",
-                extra={"requestId": self.request_id, "mode": self.mode, "handled": decision is not None},
+                extra={
+                    "requestId": self.request_id,
+                    "mode": self.mode,
+                    "handled": reply is not None,
+                    "followUp": follow_up,
+                },
             )
-            if decision is not None:
+            if reply is not None:
                 if not self._transition(SessionState.LLM_RUNNING):
                     return
                 self.marks.mark("t6")
@@ -371,11 +384,11 @@ class VoiceSession:
                 self._send(protocol.llm_start(self.request_id, self.session_id))
                 self.marks.mark("t7")
                 self.seq += 1
-                self._send(protocol.llm_delta(self.request_id, self.session_id, decision, self.seq))
+                self._send(protocol.llm_delta(self.request_id, self.session_id, reply, self.seq))
                 self.marks.mark("t8")
                 self.seq += 1
-                self._send(protocol.llm_final(self.request_id, self.session_id, decision, {}))
-                await self._finish("success")
+                self._send(protocol.llm_final(self.request_id, self.session_id, reply, {}))
+                await self._finish("success", follow_up=follow_up)
                 return
         if self.mode == "review":
             # Not a device command: the device parks the transcript for Confirm.
@@ -644,7 +657,7 @@ class VoiceSession:
         await self._finish("success")
 
     # ---------------------------------------------------------------- teardown
-    async def _finish(self, result: str) -> None:
+    async def _finish(self, result: str, *, follow_up: bool = False) -> None:
         if self._finished:
             return
         self._finished = True
@@ -654,7 +667,7 @@ class VoiceSession:
         self._transition(SessionState.DONE)
         self.marks.mark("t9")
         latency = self.marks.report()
-        self._send(protocol.session_done(self.request_id, self.session_id, latency))
+        self._send(protocol.session_done(self.request_id, self.session_id, latency, follow_up=follow_up))
         for stage, value in latency.items():
             if value is not None:
                 metrics.voice_latency_ms.labels(stage=stage).observe(value)

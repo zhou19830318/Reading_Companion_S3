@@ -46,6 +46,37 @@ _CANCEL = {
     "nevermind",
     "forgetit",
 }
+_CONFIRM = {
+    "确认",
+    "确定",
+    "确认执行",
+    "确定执行",
+    "执行",
+    "执行吧",
+    "确认吧",
+    "好的",
+    "好",
+    "可以",
+    "是的",
+    "对",
+    "没问题",
+    "行",
+    "yes",
+    "confirm",
+    "ok",
+    "okay",
+}
+_CONFIRM_STRICT = {
+    "确认",
+    "确定",
+    "确认执行",
+    "确定执行",
+    "执行",
+    "执行吧",
+    "确认吧",
+    "yes",
+    "confirm",
+}
 _NEXT = {
     "下一页",
     "翻下一页",
@@ -458,6 +489,20 @@ _SIGNED_OR_DECIMAL_RE = re.compile(
     r"(?:[-−－]\s*[0-9]+|\d+\s*\.\s*\d+|负\s*(?:[0-9]+|[零〇一二两三四五六七八九十百]+))"
 )
 _SETTING_OR_PAGE_RE = re.compile(r"音量|声音|字号|字体|休眠|睡眠|页|百分比|进度")
+
+
+@dataclass(frozen=True)
+class VoiceTurnResult:
+    """One fast-path voice turn: optional reply plus follow-up hint.
+
+    ``follow_up`` tells the device to reopen the microphone after the spoken
+    reply (confirmation prompts, low-quality clarification, book-choice or
+    intent-router clarification questions). Final receipts and executed command
+    replies leave it False.
+    """
+
+    reply: str | None = None
+    follow_up: bool = False
 
 
 @dataclass(frozen=True)
@@ -1326,6 +1371,31 @@ def _match_goal_query(raw: str) -> VoiceCommand | None:
             if cmd is not None:
                 return cmd
     return None
+
+
+def parse_confirmation_reply(text: str) -> str | None:
+    """Classify a pending-confirmation reply: "confirm", "cancel" or None."""
+    if not isinstance(text, str):
+        return None
+    raw = sanitize_transcript(text)
+    if not raw or len(raw) > 24:
+        return None
+    compact = _PUNCT_RE.sub("", raw).lower()
+    if not compact:
+        return None
+    core = compact.rstrip("吧啊呀哦")
+    if compact in _CONFIRM or core in _CONFIRM:
+        return "confirm"
+    cancel_extra = {"不确认", "取消确认", "不要", "不用", "别", "停止确认"}
+    if compact in _CANCEL or compact in _STOP or core in _CANCEL or core in _STOP or core in cancel_extra:
+        return "cancel"
+    return None
+
+
+def is_explicit_confirmation(text: str) -> bool:
+    if not isinstance(text, str):
+        return False
+    return _PUNCT_RE.sub("", sanitize_transcript(text)).lower() in _CONFIRM_STRICT
 
 
 def parse_voice_command(text: str) -> VoiceCommand | None:

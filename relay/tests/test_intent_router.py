@@ -239,7 +239,7 @@ class FakeWebSocket:
         pass
 
 
-async def _run_twin(tmp_path, text: str, provider: FakeProvider):
+async def _run_twin_turn(tmp_path, text: str, provider: FakeProvider):
     settings = _settings()
     store = TwinStore(tmp_path / "twin.db", stale_seconds=30)
     store.open()
@@ -284,7 +284,7 @@ async def _run_twin(tmp_path, text: str, provider: FakeProvider):
 
     task = asyncio.create_task(device_loop())
     try:
-        reply = await svc.handle_voice_transcript("dev1", text)
+        turn = await svc.handle_voice_turn("dev1", text)
         requests = [m for m in ws.sent if m.get("type") == "command.request"]
     finally:
         task.cancel()
@@ -292,7 +292,12 @@ async def _run_twin(tmp_path, text: str, provider: FakeProvider):
         await conn.stop()
         await svc.shutdown()
         store.close()
-    return reply, requests
+    return turn, requests
+
+
+async def _run_twin(tmp_path, text: str, provider: FakeProvider):
+    turn, requests = await _run_twin_turn(tmp_path, text, provider)
+    return turn.reply, requests
 
 
 @pytest.mark.asyncio
@@ -309,6 +314,21 @@ async def test_twin_voice_router_clarify_returns_reply_without_command(tmp_path)
     reply, requests = await _run_twin(tmp_path, "帮我打开那个设置", provider)
     assert reply == "你想打开哪个设置页？"
     assert requests == []
+
+
+@pytest.mark.asyncio
+async def test_twin_voice_router_marks_clarify_for_follow_up_but_not_control(tmp_path):
+    clarify = FakeProvider('{"intent":"clarify","reply":"你想打开哪个设置页？"}')
+    turn, requests = await _run_twin_turn(tmp_path / "clarify", "帮我打开那个设置", clarify)
+    assert turn.reply == "你想打开哪个设置页？"
+    assert turn.follow_up is True
+    assert requests == []
+
+    control = FakeProvider('{"intent":"control","steps":[{"action":"app.open_calendar","params":{}}]}')
+    turn, requests = await _run_twin_turn(tmp_path / "control", "我想去看一下日历", control)
+    assert turn.reply == "已打开万年历。"
+    assert turn.follow_up is False
+    assert len(requests) == 1
 
 
 @pytest.mark.asyncio

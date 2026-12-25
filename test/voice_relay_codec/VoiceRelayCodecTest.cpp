@@ -93,6 +93,20 @@ TEST(VoiceRelayCodec, ParsesSessionDoneLatencies) {
   EXPECT_EQ(e.latency.visibleTotal, 1032);
 }
 
+TEST(VoiceRelayCodec, ParsesSessionDoneFollowUpFlag) {
+  const Event follow = parseOk(
+      R"({"type":"session.done","requestId":"r","sessionId":"s","latencyMs":{"visibleTotal":120},"followUp":true})");
+  EXPECT_EQ(follow.type, EventType::SessionDone);
+  EXPECT_TRUE(follow.followUp);
+
+  const Event finalReply =
+      parseOk(R"({"type":"session.done","requestId":"r","sessionId":"s","latencyMs":{"visibleTotal":120}})");
+  EXPECT_FALSE(finalReply.followUp);
+
+  const Event explicitFalse = parseOk(R"({"type":"session.done","requestId":"r","sessionId":"s","followUp":false})");
+  EXPECT_FALSE(explicitFalse.followUp);
+}
+
 TEST(VoiceRelayCodec, AbsentLatencyFieldsStayAtSentinel) {
   const Event e = parseOk(R"({"type":"session.done","requestId":"r","sessionId":"s","latencyMs":{"asrFinal":10}})");
   EXPECT_EQ(e.latency.asrFinal, 10);

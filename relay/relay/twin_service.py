@@ -16,15 +16,18 @@ the device's own state delta and command.result.
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import logging
 import re
 import time
+from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
 
 from . import control_protocol, tool_registry
 from .book_intent import Book, BookIntent, book_label
 from .config import Settings
-from .transcript import sanitize_transcript
+from .transcript import LOW_QUALITY_CLARIFY_REPLY, sanitize_transcript, transcript_is_low_quality
 from .intent_router import IntentDecision, LlmIntentRouter
 from .control_protocol import (
     CatalogChunk,
@@ -40,7 +43,13 @@ from .control_protocol import (
 )
 from .tool_registry import ToolError
 from .twin_store import TERMINAL_COMMAND_STATUSES, TwinStore
-from .voice_commands import VoiceCommand, parse_voice_plan
+from .voice_commands import (
+    VoiceCommand,
+    VoiceTurnResult,
+    is_explicit_confirmation,
+    parse_confirmation_reply,
+    parse_voice_plan,
+)
 
 log = logging.getLogger("relay.twin")
 
@@ -139,6 +148,82 @@ class TwinConnection:
                 pass
 
 
+@dataclass
+class _PendingConfirmation:
+    plan: list[VoiceCommand]
+    created_at: float
+    expires_at: float
+    boot_id: str
+    state_version: int
+    projection_hash: str
+    projection_snapshot: dict[str, Any]
+    task_id: str
+
+
+# Observable twin jitter that must not invalidate a staged spoken
+# confirmation: the voice screen itself flips audio_state/tts while recording
+# or speaking (and battery percentage drifts independently). Only stable
+# projection fields (reader screen/page/book, settings, playback.music, ui,
+# capabilities, ...) participate in confirmation binding.
+_CONFIRMATION_JITTER_PATHS = frozenset(
+    {
+        ("device", "audio_state"),
+        ("device", "battery_percent"),
+        ("playback", "tts"),
+    }
+)
+
+
+def _sanitize_confirmation_state(node: Any, path: tuple[str, ...] = ()) -> Any:
+    if isinstance(node, dict):
+        cleaned: dict[str, Any] = {}
+        for key in sorted(node, key=str):
+            key_str = str(key)
+            child_path = path + (key_str,)
+            if child_path in _CONFIRMATION_JITTER_PATHS:
+                continue
+            cleaned[key_str] = _sanitize_confirmation_state(node[key], child_path)
+        return cleaned
+    if isinstance(node, (list, tuple)):
+        return [_sanitize_confirmation_state(item, path) for item in node]
+    return node
+
+
+def _confirmation_projection(device: dict[str, Any]) -> tuple[dict[str, Any], str]:
+    state = device.get("state")
+    snapshot = _sanitize_confirmation_state(state if isinstance(state, dict) else {})
+    assert isinstance(snapshot, dict)
+    payload = json.dumps(snapshot, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str)
+    return snapshot, hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _confirmation_changed_paths(before: Any, after: Any) -> list[str]:
+    """Field paths that differ between two sanitized projections (no values)."""
+    changed: list[str] = []
+
+    def walk(left: Any, right: Any, path: str) -> None:
+        if isinstance(left, dict) and isinstance(right, dict):
+            for key in sorted(set(left) | set(right), key=str):
+                key_str = str(key)
+                child = f"{path}.{key_str}" if path else key_str
+                if key not in left or key not in right:
+                    changed.append(child)
+                else:
+                    walk(left[key], right[key], child)
+            return
+        if isinstance(left, list) and isinstance(right, list):
+            if len(left) != len(right):
+                changed.append(f"{path}[]" if path else "[]")
+            for index, (a, b) in enumerate(zip(left, right)):
+                walk(a, b, f"{path}[{index}]")
+            return
+        if left != right:
+            changed.append(path or "$")
+
+    walk(before, after, "")
+    return sorted(changed)
+
+
 class TwinService:
     def __init__(
         self,
@@ -155,6 +240,8 @@ class TwinService:
         self._shutting_down = False
         self.book_intent = BookIntent()
         self._catalog_staging: dict[str, list[dict[str, str]]] = {}
+        self._pending_confirmations: dict[str, _PendingConfirmation] = {}
+        self._cancel_generations: dict[str, int] = {}
 
     # ------------------------------------------------------------ connections
     @property
@@ -463,6 +550,27 @@ class TwinService:
             raise TwinError(exc.code, exc.message, status=_ERROR_STATUS.get(exc.code, 409),
                             command_id=command_id, request_id=request_id, task_id=task_id) from exc
 
+        # Per-parameter confirmation policy (e.g. sensitive settings keys) is
+        # evaluated on the normalized params before any command is persisted.
+        need_confirm = bool(validated.get("requires_confirmation") or requires_confirmation)
+        if need_confirm and not confirmed:
+            self.store.audit(
+                "command.validation_rejected",
+                device_id=device_id,
+                command_id=command_id,
+                task_id=task_id,
+                request_id=request_id,
+                detail={"code": tool_registry.CONFIRMATION_REQUIRED, "action": action},
+            )
+            raise TwinError(
+                tool_registry.CONFIRMATION_REQUIRED,
+                "command requires explicit confirmation",
+                status=409,
+                command_id=command_id,
+                request_id=request_id,
+                task_id=task_id,
+            )
+
         # Expiry override validation (the per-tool default is already bounded).
         if expires_in_ms is None:
             expires_ms = min(int(spec.default_expires_ms or self.settings.twin_default_expires_ms),
@@ -547,7 +655,10 @@ class TwinService:
             params=validated["params"],
             expires_in_ms=expires_ms,
             priority=priority,
-            requires_confirmation=need_confirm,
+            # Confirmation is enforced relay-side; the firmware executor treats
+            # requires_confirmation=true as a refusal (CONFIRMATION_REQUIRED),
+            # not as a UI prompt, so a confirmed command must not carry it.
+            requires_confirmation=False,
         )
         if not conn.send_nowait(frame):
             failed = self.store.update_command(
@@ -588,6 +699,7 @@ class TwinService:
             request_id=request_id,
             boot_id=str((device or {}).get("boot_id", "")),
             state_version=expected_version,
+            detail={"requiresConfirmation": need_confirm, "confirmed": bool(confirmed)},
         )
         self._schedule_timeout(command_id, deadline)
         if wait_ms and wait_ms > 0:
@@ -683,14 +795,29 @@ class TwinService:
             self._notify(updated)
 
     # ------------------------------------------------------------- cancellation
+    def _cancel_generation(self, device_id: str) -> int:
+        return self._cancel_generations.get(device_id, 0)
+
+    def _bump_cancel_generation(self, device_id: str) -> int:
+        generation = self._cancel_generation(device_id) + 1
+        self._cancel_generations[device_id] = generation
+        return generation
+
     async def cancel_command(
-        self, device_id: str, command_id: str, reason: str = "user_cancel"
+        self,
+        device_id: str,
+        command_id: str,
+        reason: str = "user_cancel",
+        *,
+        bump_generation: bool = True,
     ) -> dict[str, Any]:
         record = self.store.get_command(command_id)
         if record is None or record["device_id"] != device_id:
             raise TwinError("UNKNOWN_COMMAND", "command not found", status=404, command_id=command_id)
         if record["status"] in TERMINAL_COMMAND_STATUSES:
             return record
+        if bump_generation:
+            self._bump_cancel_generation(device_id)
         now = time.time()
         conn = self._connections.get(device_id)
         if conn is None or conn.closed:
@@ -734,15 +861,28 @@ class TwinService:
         return updated
 
     async def cancel_all_commands(
-        self, device_id: str, reason: str = "user_cancel", *, skip_actions: set[str] | None = None
+        self,
+        device_id: str,
+        reason: str = "user_cancel",
+        *,
+        skip_actions: set[str] | None = None,
+        bump_generation: bool = True,
     ) -> list[dict[str, Any]]:
+        if bump_generation:
+            # Bump even when no command is currently pending: a multi-step
+            # voice plan is between steps and must not start its next one.
+            self._bump_cancel_generation(device_id)
         skip = skip_actions or set()
         results: list[dict[str, Any]] = []
         for command in self.store.pending_commands(device_id):
             if command.get("action") in skip:
                 continue
             try:
-                results.append(await self.cancel_command(device_id, command["command_id"], reason))
+                results.append(
+                    await self.cancel_command(
+                        device_id, command["command_id"], reason, bump_generation=False
+                    )
+                )
             except TwinError as exc:
                 log.warning(
                     "twin cancel failed",
@@ -752,20 +892,85 @@ class TwinService:
 
     # -------------------------------------------------------------- voice path
     async def handle_voice_transcript(self, device_id: str, text: str) -> str | None:
+        """Compatibility wrapper returning only the spoken reply."""
+        return (await self.handle_voice_turn(device_id, text)).reply
+
+    async def handle_voice_turn(self, device_id: str, text: str) -> VoiceTurnResult:
         """Voice fast path: transcript -> validated plan -> device -> reply.
 
         A short utterance may name several ordered goals ("停止朗读，然后翻到
         第 5 页"). Each step is a strictly validated twin command that waits for
-        the device's own result before the next step starts. The reply is built
-        from those real results, never from the transcript alone."""
+        the device's own result before the next step starts. Sensitive actions
+        are staged first and only execute after an explicit spoken confirmation
+        against an unchanged boot id and stable projection digest (jitter-only
+        fields such as audio_state/battery/tts are excluded). The reply is
+        built from real device results, never from the transcript alone.
+        ``follow_up`` marks prompts that need another spoken answer."""
         text = sanitize_transcript(text)
-        books = self._catalog(device_id)
+        pending = self._pending_confirmations.get(device_id)
+        if pending is not None:
+            now = time.monotonic()
+            phrase = parse_confirmation_reply(text)
+            if now > pending.expires_at:
+                self._pending_confirmations.pop(device_id, None)
+                self.store.audit(
+                    "voice.confirmation_expired",
+                    device_id=device_id,
+                    task_id=pending.task_id,
+                    boot_id=pending.boot_id,
+                    state_version=pending.state_version,
+                    detail={"actions": [step.action for step in pending.plan]},
+                )
+                if phrase == "confirm":
+                    return VoiceTurnResult("确认已过期，请重新说出指令。")
+                if phrase == "cancel":
+                    return VoiceTurnResult("已取消。")
+            elif phrase == "confirm":
+                self._pending_confirmations.pop(device_id, None)
+                return VoiceTurnResult(await self._confirm_pending(device_id, pending))
+            elif phrase == "cancel":
+                self._pending_confirmations.pop(device_id, None)
+                self.store.audit(
+                    "voice.confirmation_cancelled",
+                    device_id=device_id,
+                    task_id=pending.task_id,
+                    boot_id=pending.boot_id,
+                    state_version=pending.state_version,
+                    detail={"actions": [step.action for step in pending.plan]},
+                )
+                return VoiceTurnResult(await self._cancel_pending(device_id, pending))
+            elif transcript_is_low_quality(text):
+                return VoiceTurnResult("没有听清，请说确认或取消。", True)
+            else:
+                self._pending_confirmations.pop(device_id, None)
+                self.store.audit(
+                    "voice.confirmation_superseded",
+                    device_id=device_id,
+                    task_id=pending.task_id,
+                    boot_id=pending.boot_id,
+                    state_version=pending.state_version,
+                    detail={"actions": [step.action for step in pending.plan]},
+                )
+
         plan = parse_voice_plan(text)
+        if not plan:
+            if is_explicit_confirmation(text):
+                return VoiceTurnResult("当前没有等待确认的操作。")
+            if transcript_is_low_quality(text):
+                # Observable-signal clarification: do not spend an LLM call or
+                # execute anything on empty/filler/repeated-noise transcripts.
+                self.store.audit(
+                    "voice.clarification",
+                    device_id=device_id,
+                    detail={"reason": "low_quality"},
+                )
+                return VoiceTurnResult(LOW_QUALITY_CLARIFY_REPLY, True)
+        books = self._catalog(device_id)
         # Book requests are resolved against the real catalog before any LLM call.
         outcome = self.book_intent.interpret(device_id, text, books, plan)
         if outcome is not None:
             if outcome.reply is not None:
-                return outcome.reply
+                return VoiceTurnResult(outcome.reply, outcome.follow_up)
             plan = outcome.plan
         if not plan:
             # Exact phrase tables missed: let the LLM propose a structured plan
@@ -775,25 +980,301 @@ class TwinService:
                 text, self.store.get_device(device_id), book_titles=[b.title for b in books]
             )
             if decision is None or decision.kind == "chat":
-                return None
+                return VoiceTurnResult()
             if decision.kind == "clarify":
-                return decision.reply
+                return VoiceTurnResult(decision.reply, True)
             if decision.kind != "control" or not decision.steps:
-                return None
+                return VoiceTurnResult()
             plan = list(decision.steps)
             routed = self.book_intent.resolve_plan(device_id, plan, books)
             if routed is not None:
                 if routed.reply is not None:
-                    return routed.reply
+                    return VoiceTurnResult(routed.reply, routed.follow_up)
                 plan = routed.plan
-        task_id = control_protocol.new_id()
+        if any(self._step_requires_confirmation(step) for step in plan):
+            return await self._stage_confirmation(device_id, plan)
+        return VoiceTurnResult(await self._execute_voice_plan(device_id, plan))
+
+    def _step_requires_confirmation(self, step: VoiceCommand) -> bool:
+        if step.kind in ("stop", "cancel"):
+            return False
+        try:
+            spec = tool_registry.get_tool(step.action)
+        except ToolError:
+            return False
+        return tool_registry.command_requires_confirmation(step.action, step.params, spec=spec)
+
+    def _step_needs_fresh_state(self, step: VoiceCommand) -> bool:
+        if step.kind in ("stop", "cancel") or step.action == "settings.adjust":
+            return False
+        try:
+            return bool(tool_registry.get_tool(step.action).requires_fresh_state)
+        except ToolError:
+            return False
+
+    async def _wait_voice_ready(self, device_id: str, *, needs_state: bool) -> str | None:
+        """Bounded wait for a known device's control link / fresh projection.
+
+        A device the relay has never seen fails immediately (no artificial
+        delay for offline/unpaired tests). A known device whose link is
+        reconnecting or whose state is waiting for a snapshot gets a short
+        bounded wait before an honest offline/stale reply.
+        """
+        if self.store.get_device(device_id) is None:
+            return CommandErrorCode.DEVICE_OFFLINE.value
+        wait_ms = int(self.settings.twin_control_ready_wait_ms)
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        deadline = started + max(0, wait_ms) / 1000.0
+        while True:
+            conn = self._connections.get(device_id)
+            connected = conn is not None and not conn.closed
+            device = self.store.get_device(device_id)
+            state_ready = (
+                not needs_state
+                or (
+                    device is not None
+                    and bool(device.get("online"))
+                    and device.get("freshness") == "fresh"
+                )
+            )
+            if connected and state_ready:
+                waited_ms = int((loop.time() - started) * 1000)
+                if waited_ms >= 20:
+                    self.store.audit(
+                        "voice.readiness_recovered",
+                        device_id=device_id,
+                        detail={"waitMs": waited_ms, "needsState": needs_state},
+                    )
+                return None
+            now = loop.time()
+            if now >= deadline:
+                code = (
+                    CommandErrorCode.DEVICE_OFFLINE.value
+                    if not connected
+                    else tool_registry.STALE_STATE
+                )
+                self.store.audit(
+                    "voice.readiness_timeout",
+                    device_id=device_id,
+                    detail={
+                        "code": code,
+                        "waitMs": wait_ms,
+                        "needsState": needs_state,
+                    },
+                )
+                log.warning(
+                    "voice readiness wait timed out",
+                    extra={"deviceId": device_id, "code": code, "needsState": needs_state},
+                )
+                return code
+            await asyncio.sleep(0.02)
+
+    @staticmethod
+    def _confirmation_prompt(plan: list[VoiceCommand]) -> str:
+        labels: list[str] = []
+        for step in plan:
+            label = _voice_action_text(step)
+            if label and label not in labels:
+                labels.append(label)
+        action_text = "、".join(labels) if labels else "该操作"
+        return f"要{action_text}吗？请说“确认”或“取消”。"
+
+    async def _stage_confirmation(self, device_id: str, plan: list[VoiceCommand]) -> VoiceTurnResult:
+        needs_state = any(self._step_needs_fresh_state(step) for step in plan)
+        code = await self._wait_voice_ready(device_id, needs_state=needs_state)
+        if code is not None:
+            return VoiceTurnResult(_voice_error_reply(code, plan[0]))
+        device = self.store.get_device(device_id)
+        normalized: list[VoiceCommand] = []
+        for step in plan:
+            if step.kind in ("stop", "cancel") or step.action == "settings.adjust":
+                normalized.append(step)
+                continue
+            try:
+                validated = tool_registry.validate_command(
+                    step.action,
+                    step.params,
+                    device,
+                    confirmed=True,
+                    default_expires_ms=self.settings.twin_default_expires_ms,
+                    max_expires_ms=self.settings.twin_max_expires_ms,
+                )
+            except ToolError as exc:
+                return VoiceTurnResult(_voice_error_reply(exc.code, step))
+            normalized.append(VoiceCommand(validated["action"], validated["params"], step.kind))
+        now = time.monotonic()
+        ttl = float(self.settings.twin_confirmation_ttl_seconds)
+        snapshot, projection_hash = _confirmation_projection(device or {})
+        pending = _PendingConfirmation(
+            plan=normalized,
+            created_at=now,
+            expires_at=now + ttl,
+            boot_id=str((device or {}).get("boot_id", "")),
+            state_version=int((device or {}).get("state_version", 0) or 0),
+            projection_hash=projection_hash,
+            projection_snapshot=snapshot,
+            task_id=control_protocol.new_id(),
+        )
+        self._pending_confirmations[device_id] = pending
+        self.store.audit(
+            "voice.confirmation_required",
+            device_id=device_id,
+            task_id=pending.task_id,
+            boot_id=pending.boot_id,
+            state_version=pending.state_version,
+            detail={
+                "actions": [step.action for step in normalized],
+                "ttlSeconds": ttl,
+                "projectionHash": pending.projection_hash,
+            },
+        )
+        log.info(
+            "voice confirmation staged",
+            extra={
+                "deviceId": device_id,
+                "taskId": pending.task_id,
+                "actions": [step.action for step in normalized],
+            },
+        )
+        return VoiceTurnResult(self._confirmation_prompt(normalized), True)
+
+    async def _confirm_pending(self, device_id: str, pending: _PendingConfirmation) -> str:
+        needs_state = any(self._step_needs_fresh_state(step) for step in pending.plan)
+        code = await self._wait_voice_ready(device_id, needs_state=needs_state)
+        if code is not None:
+            self.store.audit(
+                "voice.confirmation_unavailable",
+                device_id=device_id,
+                task_id=pending.task_id,
+                boot_id=pending.boot_id,
+                state_version=pending.state_version,
+                detail={"code": code, "actions": [step.action for step in pending.plan]},
+            )
+            return _voice_error_reply(code, pending.plan[0])
+        device = self.store.get_device(device_id) or {}
+        current_boot = str(device.get("boot_id", ""))
+        try:
+            current_version = int(device.get("state_version", 0) or 0)
+        except (TypeError, ValueError):
+            current_version = -1
+        current_snapshot, current_hash = _confirmation_projection(device)
+        if current_boot != pending.boot_id or current_hash != pending.projection_hash:
+            changed_paths = _confirmation_changed_paths(pending.projection_snapshot, current_snapshot)
+            self.store.audit(
+                "voice.confirmation_stale",
+                device_id=device_id,
+                task_id=pending.task_id,
+                boot_id=current_boot,
+                state_version=current_version,
+                detail={
+                    "expectedBootId": pending.boot_id,
+                    "expectedStateVersion": pending.state_version,
+                    "expectedProjectionHash": pending.projection_hash,
+                    "currentProjectionHash": current_hash,
+                    "changedPaths": changed_paths[:24],
+                    "actions": [step.action for step in pending.plan],
+                },
+            )
+            log.info(
+                "voice confirmation stale",
+                extra={
+                    "deviceId": device_id,
+                    "taskId": pending.task_id,
+                    "changedPaths": changed_paths[:24],
+                },
+            )
+            return "设备状态已变化，请重新说出指令。"
+        self.store.audit(
+            "voice.confirmation_confirmed",
+            device_id=device_id,
+            task_id=pending.task_id,
+            boot_id=pending.boot_id,
+            state_version=pending.state_version,
+            detail={
+                "actions": [step.action for step in pending.plan],
+                "projectionHash": pending.projection_hash,
+            },
+        )
+        log.info(
+            "voice confirmation accepted",
+            extra={
+                "deviceId": device_id,
+                "taskId": pending.task_id,
+                "actions": [step.action for step in pending.plan],
+            },
+        )
+        return await self._execute_voice_plan(
+            device_id, pending.plan, confirmed=True, task_id=pending.task_id
+        )
+
+    async def _cancel_pending(self, device_id: str, pending: _PendingConfirmation) -> str:
+        # Clear the staged plan and apply the same stop/cancel path as any
+        # other voice cancellation (cancels in-flight commands, stops TTS).
+        reply = await self._execute_voice_plan(
+            device_id, [VoiceCommand("tts.stop", {}, "cancel")]
+        )
+        if not reply:
+            return "已取消。"
+        if "未就绪" in reply:
+            return "已取消。"
+        return reply
+
+    async def _execute_voice_plan(
+        self,
+        device_id: str,
+        plan: list[VoiceCommand],
+        *,
+        confirmed: bool = False,
+        task_id: str | None = None,
+    ) -> str:
+        if task_id is None:
+            task_id = control_protocol.new_id()
+        # A standalone stop/cancel interrupts any other multi-step voice plan.
+        # A compound plan that merely starts with stop ("停止朗读，然后翻页")
+        # must keep its own generation so its later steps still run.
+        if len(plan) == 1 and plan[0].kind in ("stop", "cancel"):
+            self._bump_cancel_generation(device_id)
+        generation = self._cancel_generation(device_id)
         replies: list[str] = []
         previous: tuple[VoiceCommand, int, str, dict[str, Any] | None] | None = None
         for index, parsed in enumerate(plan):
+            if self._cancel_generation(device_id) != generation:
+                self.store.audit(
+                    "voice.plan_cancelled",
+                    device_id=device_id,
+                    task_id=task_id,
+                    detail={"atStep": index, "actions": [step.action for step in plan]},
+                )
+                replies.append("已取消。")
+                return "".join(replies)
             if index > 0 and previous is not None:
                 await self._wait_for_voice_state_settle(device_id, *previous)
+            if self._cancel_generation(device_id) != generation:
+                self.store.audit(
+                    "voice.plan_cancelled",
+                    device_id=device_id,
+                    task_id=task_id,
+                    detail={"atStep": index, "actions": [step.action for step in plan]},
+                )
+                replies.append("已取消。")
+                return "".join(replies)
+            code = await self._wait_voice_ready(
+                device_id, needs_state=self._step_needs_fresh_state(parsed)
+            )
+            if code is not None:
+                if parsed.kind in ("stop", "cancel") and code == CommandErrorCode.DEVICE_OFFLINE.value:
+                    reply = "设备控制连接未就绪，停止命令未送达。"
+                else:
+                    reply = _voice_error_reply(code, parsed)
+                replies.append(reply)
+                if index > 0 and index + 1 < len(plan):
+                    return "".join(replies) + "后续步骤未执行。"
+                return "".join(replies)
             before_version, before_tts = self._voice_projection_sync(device_id)
-            reply, failed, record = await self._run_voice_step(device_id, parsed, task_id)
+            reply, failed, record = await self._run_voice_step(
+                device_id, parsed, task_id, confirmed=confirmed
+            )
             previous = (parsed, before_version, before_tts, record)
             replies.append(reply)
             if failed:
@@ -876,12 +1357,22 @@ class TwinService:
             await asyncio.sleep(0.02)
 
     async def _run_voice_step(
-        self, device_id: str, parsed: VoiceCommand, task_id: str
+        self,
+        device_id: str,
+        parsed: VoiceCommand,
+        task_id: str,
+        *,
+        confirmed: bool = False,
     ) -> tuple[str, bool, dict[str, Any] | None]:
         """Execute one validated voice step. Returns (spoken reply, failed, record)."""
         if parsed.kind in ("stop", "cancel"):
             try:
-                await self.cancel_all_commands(device_id, reason=f"voice_{parsed.kind}", skip_actions={"tts.stop"})
+                await self.cancel_all_commands(
+                    device_id,
+                    reason=f"voice_{parsed.kind}",
+                    skip_actions={"tts.stop"},
+                    bump_generation=False,
+                )
             except Exception:
                 log.warning("twin voice cancel-all failed", extra={"deviceId": device_id})
             stop_reply = "已取消。" if parsed.kind == "cancel" else "已停止。"
@@ -893,6 +1384,7 @@ class TwinService:
                     task_id=task_id,
                     actor="voice",
                     priority="emergency",
+                    confirmed=confirmed,
                     wait_ms=min(1500, int(self.settings.twin_voice_command_wait_ms)),
                 )
             except TwinError as exc:
@@ -906,7 +1398,9 @@ class TwinService:
             return stop_reply, False, record
 
         if parsed.kind == "settings.adjust":
-            resolved, error_reply, error_record = await self._resolve_setting_adjust(device_id, parsed, task_id)
+            resolved, error_reply, error_record = await self._resolve_setting_adjust(
+                device_id, parsed, task_id, confirmed=confirmed
+            )
             if resolved is None:
                 return error_reply, True, error_record
             parsed = resolved
@@ -918,6 +1412,7 @@ class TwinService:
                 parsed.params,
                 task_id=task_id,
                 actor="voice",
+                confirmed=confirmed,
                 wait_ms=int(self.settings.twin_voice_command_wait_ms),
             )
         except TwinError as exc:
@@ -930,7 +1425,12 @@ class TwinService:
         return _voice_error_reply(code, parsed, record), True, record
 
     async def _resolve_setting_adjust(
-        self, device_id: str, parsed: VoiceCommand, task_id: str
+        self,
+        device_id: str,
+        parsed: VoiceCommand,
+        task_id: str,
+        *,
+        confirmed: bool = False,
     ) -> tuple[VoiceCommand | None, str, dict[str, Any] | None]:
         """Resolve a relative settings step (volume/font size) via settings.get.
 
@@ -949,6 +1449,7 @@ class TwinService:
                 {"key": key},
                 task_id=task_id,
                 actor="voice",
+                confirmed=confirmed,
                 wait_ms=int(self.settings.twin_voice_command_wait_ms),
             )
         except TwinError as exc:
@@ -994,6 +1495,8 @@ class TwinService:
                 if not future.done():
                     future.cancel()
         self._waiters.clear()
+        self._pending_confirmations.clear()
+        self._cancel_generations.clear()
         for device_id, conn in list(self._connections.items()):
             try:
                 await conn.close(code=1001, reason="server_shutdown")
@@ -1145,6 +1648,8 @@ _VOICE_SUCCESS_REPLY: dict[str, str] = {
 def _voice_action_text(cmd: VoiceCommand) -> str:
     if cmd.action == "settings.set":
         key = cmd.params.get("key")
+        if key in tool_registry.SENSITIVE_SETTING_KEYS:
+            return "修改账号或同步设置"
         if key == "volume":
             return "调整音量"
         if key == "fontSize":
@@ -1291,6 +1796,7 @@ def _voice_error_reply(code: str, cmd: VoiceCommand, record: dict[str, Any] | No
         "CANCELLED": "已取消。",
         "DEVICE_OFFLINE": "设备控制连接未就绪，无法执行。",
         "BOOT_MISMATCH": "设备已重启，请重试。",
+        tool_registry.CONFIRMATION_REQUIRED: "该操作需要确认后执行。",
     }
     return mapping.get(code, f"{action_text}失败，请稍后重试。")
 

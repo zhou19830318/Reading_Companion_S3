@@ -305,6 +305,17 @@ class Settings(BaseSettings):
     # How long the deterministic voice fast path waits for the device result
     # before speaking a truthful timeout message.
     twin_voice_command_wait_ms: int = Field(4000, ge=500, le=15000, alias="TWIN_VOICE_COMMAND_WAIT_MS")
+    # Two-phase confirmation for sensitive voice commands (e.g. delete cache,
+    # credential settings): the staged plan expires after this TTL and binds to
+    # boot_id plus a stable projection digest (excluding voice/playback jitter).
+    twin_confirmation_ttl_seconds: float = Field(
+        60.0, ge=0.05, le=600.0, alias="TWIN_CONFIRMATION_TTL_SECONDS"
+    )
+    # Bounded wait for a known device's control connection / fresh projection
+    # before a voice command is answered. A never-seen device fails fast.
+    twin_control_ready_wait_ms: int = Field(
+        1500, ge=0, le=10000, alias="TWIN_CONTROL_READY_WAIT_MS"
+    )
     # Natural-language intent router: when the exact phrase tables miss a short
     # command-like utterance, ask the LLM for a strict JSON tool plan and gate
     # every step through tool_registry before sending anything to the device.

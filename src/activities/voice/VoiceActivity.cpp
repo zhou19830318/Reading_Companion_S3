@@ -98,6 +98,31 @@ bool VoiceActivity::injectTranscript(const char* text) {
 bool VoiceActivity::injectAudioBegin() {
   if (activeInstance_ == nullptr) return false;
   VoiceActivity& self = *activeInstance_;
+  if (self.dictationState_ != DictationState::Off) return false;  // keyboard owns the mic
+  // An external upload cannot wait out a Wi-Fi detour: the host streams PCM
+  // now, so offline is a rejection the web remote can explain, not a detour.
+  if (WiFi.status() != WL_CONNECTED) return false;
+  if (self.state_ == State::Listening) {
+    // A multi-turn reply turns the microphone on automatically after TTS.
+    // Serial PCM takes over that already-armed capture without resetting the
+    // relay round, so host injection can drive the follow-up turn too.
+    if (!self.relayRound_ || self.relay_ == nullptr || !self.recorder_.isActive() || self.recorder_.isExternal()) {
+      return false;
+    }
+    self.recorder_.close();
+    self.relaySentSamples_ = 0;
+    self.relayEndSent_ = false;
+    self.relayDone_ = false;
+    self.relayError_ = false;
+    self.recorder_.setVadThreshold(VAD_RMS_THRESHOLD);
+    if (!self.recorder_.beginExternal(HalMicrophone::SAMPLE_RATE, MAX_EXTERNAL_RECORD_SECONDS)) {
+      self.relayFailed(self.recorder_.error() == Voice::Recorder::Error::Alloc ? tr(STR_MIC_OOM)
+                                                                               : tr(STR_MIC_UNAVAILABLE));
+      return false;
+    }
+    LOG_INF("VOICE", "listening (external PCM took over auto follow-up)");
+    return true;
+  }
   switch (self.state_) {
     case State::Idle:
     case State::Answer:
@@ -106,10 +131,6 @@ bool VoiceActivity::injectAudioBegin() {
     default:
       return false;  // a capture or a round trip is already in flight
   }
-  if (self.dictationState_ != DictationState::Off) return false;  // keyboard owns the mic
-  // An external upload cannot wait out a Wi-Fi detour: the host streams PCM
-  // now, so offline is a rejection the web remote can explain, not a detour.
-  if (WiFi.status() != WL_CONNECTED) return false;
   self.startRecording(true);
   return self.state_ == State::Listening;
 }
@@ -349,6 +370,7 @@ void VoiceActivity::resetRoundTrip() {
   relayDictationRound_ = false;
   relayEndSent_ = false;
   relayDone_ = false;
+  relayFollowUp_ = false;
   relayError_ = false;
   relayRetryable_ = false;
   relayErrorCode_ = VoiceRelay::ErrorCode::None;
@@ -356,6 +378,7 @@ void VoiceActivity::resetRoundTrip() {
   relayEndMs_ = 0;
   relayReplyLen_ = 0;
   if (relayReply_ != nullptr) relayReply_[0] = '\0';
+  overlaySettledMs_ = 0;
 }
 
 namespace {
@@ -556,6 +579,7 @@ void VoiceActivity::startRelayRound() {
   relaySentSamples_ = 0;
   relayEndSent_ = false;
   relayDone_ = false;
+  relayFollowUp_ = false;
   relayError_ = false;
   relayRetryable_ = false;
   relayErrorCode_ = VoiceRelay::ErrorCode::None;
@@ -647,6 +671,7 @@ void VoiceActivity::onRelayEvent(const VoiceRelay::Event& event) {
       break;
     case ET::SessionDone:
       relayDone_ = true;
+      relayFollowUp_ = event.followUp;
       break;
     case ET::Error:
       relayError_ = true;
@@ -708,6 +733,7 @@ void VoiceActivity::relayFailed(const char* reason) {
   relayDictationRound_ = false;
   relayEndSent_ = false;
   relayDone_ = false;
+  relayFollowUp_ = false;
   relayError_ = false;
   recorder_.close();
   fail(reason);
@@ -812,6 +838,10 @@ bool VoiceActivity::twinStopPlayback() {
 }
 
 void VoiceActivity::settleRelaySuccess() {
+  // The final session.done carries whether the reply expects another spoken
+  // turn; copy it before the relay client is released below.
+  relayFollowUp_ = relay_ != nullptr && relay_->lastEvent().type == VoiceRelay::EventType::SessionDone &&
+                   relay_->lastEvent().followUp;
   // A reply in a manual-send round means the transcript was a device command
   // and the relay has already run it: settle it like a normal round.
   if (relayDictationRound_ && !dictationMode() && relayReplyLen_ > 0) relayDictationRound_ = false;
@@ -820,6 +850,7 @@ void VoiceActivity::settleRelaySuccess() {
     // transcript is final. Note/question mode hands it to the keyboard;
     // manual mode parks it in Review, and Confirm sends it as a blocking text
     // round (sendTextToRelay).
+    relayFollowUp_ = false;
     if (!haveTranscript_) {
       relayFailed(tr(STR_STT_NO_SPEECH));
       return;
@@ -884,6 +915,7 @@ void VoiceActivity::settleRelaySuccess() {
   // "open ..." action is already queued here. Leave now and run it instead of
   // speaking the reply first (that delayed the book by the whole TTS clip).
   if (activityManager.hasPendingTwinAction()) {
+    relayFollowUp_ = false;
     UiSound::key();
     finish();
     return;
@@ -1532,6 +1564,18 @@ void VoiceActivity::loop() {
     return;
   }
 
+  // Multi-turn prompt (confirmation / clarification / book choice): after the
+  // spoken reply finishes, reopen the microphone automatically for the next
+  // turn. TTS playback keeps the mic closed; once done, a fresh relay round
+  // is armed and the screen is listening again without a wake.
+  if (state_ == State::Answer && relayFollowUp_ && ttsDone_ &&
+      !mappedInput.wasPressed(MappedInputManager::Button::Back)) {
+    relayFollowUp_ = false;
+    LOG_INF("VOICE", "follow-up listening");
+    startRecording();
+    return;
+  }
+
   // Wake overlay: after the round settles (command executed or failed), keep
   // the indicator on screen briefly, then close and return to the screen
   // underneath. With a spoken reply, wait until TTS has finished (bounded).
@@ -1570,6 +1614,7 @@ void VoiceActivity::loop() {
   // rule, same pattern as AskAiActivity::backArmed_).
   if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
     stopTts();
+    relayFollowUp_ = false;
     // An armed delete backs out without leaving the list first.
     if (state_ == State::NoteList && noteDeleteArmed_) {
       noteDeleteArmed_ = false;

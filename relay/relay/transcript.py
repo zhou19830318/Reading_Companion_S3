@@ -14,6 +14,13 @@ import unicodedata
 
 _SPECIAL_TAG_RE = re.compile(r"<\|[^|>]*\|>")
 _SPACE_RE = re.compile(r"\s+")
+_COMPACT_RE = re.compile(r"[\W_]+", re.UNICODE)
+_FILLER_CHARS = frozenset("嗯恩啊呃额哦噢喔哈嘿唉哎诶欸呀哇喂唔哼")
+_FILLER_RE = re.compile(
+    r"^(?:(?:那个|这个|然后|就是|嗯|恩|啊|呃|额|哦|噢|喔|哈|嘿|唉|哎|诶|欸|呀|哇|喂|唔|哼|um|uh|hmm|ah|eh|oh|well))+$",
+    re.IGNORECASE,
+)
+LOW_QUALITY_CLARIFY_REPLY = "没有听清，请再说一遍。"
 
 
 def _is_symbol(ch: str) -> bool:
@@ -42,3 +49,31 @@ def sanitize_transcript(text: object) -> str:
     cleaned = _SPECIAL_TAG_RE.sub("", text)
     out = strip_symbols(cleaned)
     return _SPACE_RE.sub(" ", out).strip()
+
+
+def compact_transcript(text: object) -> str:
+    """Letters/digits/CJK only, for phrase tables and quality checks."""
+    return _COMPACT_RE.sub("", sanitize_transcript(text)).lower()
+
+
+def transcript_is_low_quality(text: object) -> bool:
+    """Detect empty/filler/repeated-noise ASR output.
+
+    ``AsrResult`` has no confidence field, so this is deliberately a
+    conservative observable-signal check, not a fabricated confidence score.
+    It runs only after the deterministic fast path and book intent have had a
+    chance to claim an utterance, so legitimate short commands still work.
+    """
+    raw = sanitize_transcript(text)
+    if not raw:
+        return True
+    compact = _COMPACT_RE.sub("", raw).lower()
+    if not compact:
+        return True
+    if len(compact) == 1:
+        return True
+    if len(set(compact)) == 1:
+        return True
+    if all(ch in _FILLER_CHARS for ch in compact):
+        return True
+    return bool(_FILLER_RE.fullmatch(compact))

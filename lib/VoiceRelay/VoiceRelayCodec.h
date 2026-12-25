@@ -120,6 +120,9 @@ struct Event {
   EventType type = EventType::Unknown;
   ErrorCode code = ErrorCode::None;
   bool retryable = false;
+  // session.done only: the spoken reply expects another voice turn (spoken
+  // confirmation prompt, book choice, clarification). Absent means false.
+  bool followUp = false;
   // text did not fit TEXT_CAP and was cut at a codepoint-safe boundary.
   bool truncated = false;
   uint16_t seq = 0;

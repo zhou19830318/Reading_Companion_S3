@@ -909,3 +909,504 @@ async def test_voice_open_book_uses_uploaded_catalog_path_without_llm(tmp_path):
         assert await asyncio.wait_for(task, timeout=1) == "已打开《三体》。"
     finally:
         await cleanup(svc, store, conn)
+
+
+# --------------------------------------------- sensitive confirm / clarification
+@pytest.mark.asyncio
+async def test_delete_cache_voice_needs_confirmation_then_executes(tmp_path):
+    from relay.transcript import LOW_QUALITY_CLARIFY_REPLY
+    from relay.voice_commands import VoiceTurnResult
+
+    svc, store, ws, conn = await setup(tmp_path)
+    try:
+        turn = await svc.handle_voice_turn("dev1", "删除书籍缓存")
+        prompt = turn.reply
+        assert prompt is not None and "确认" in prompt and "取消" in prompt
+        assert turn.follow_up is True
+        assert not any(msg.get("type") == "command.request" for msg in ws.sent)
+        assert store.pending_commands("dev1") == []
+        assert LOW_QUALITY_CLARIFY_REPLY != prompt
+
+        task = asyncio.create_task(svc.handle_voice_turn("dev1", "确认"))
+        req = await wait_frame(ws, "command.request")
+        assert req["action"] == "reader.delete_cache"
+        # The relay already confirmed; the firmware must not be asked to
+        # confirm again (it treats requires_confirmation=true as a refusal).
+        assert req["requires_confirmation"] is False
+        record = store.get_command(req["command_id"])
+        assert record["requires_confirmation"] is True
+        await svc.handle_event(
+            "dev1",
+            frame(
+                "command.result",
+                command_id=req["command_id"],
+                status="succeeded",
+                started_state_version=1,
+                completed_state_version=2,
+                result={},
+            ),
+        )
+        result = await asyncio.wait_for(task, timeout=1)
+        assert isinstance(result, VoiceTurnResult)
+        assert result.reply == "已删除书籍缓存并返回首页。"
+        assert result.follow_up is False
+        events = [e["event"] for e in store.list_audit("dev1")]
+        assert "voice.confirmation_required" in events
+        assert "voice.confirmation_confirmed" in events
+    finally:
+        await cleanup(svc, store, conn)
+
+
+@pytest.mark.asyncio
+async def test_delete_cache_unconfirmed_http_is_blocked_at_relay(tmp_path):
+    svc, store, ws, conn = await setup(tmp_path)
+    try:
+        with pytest.raises(TwinError) as exc:
+            await svc.submit_command("dev1", "reader.delete_cache", {})
+        assert exc.value.code == "CONFIRMATION_REQUIRED"
+        assert not any(msg.get("type") == "command.request" for msg in ws.sent)
+
+        task = asyncio.create_task(
+            svc.submit_command("dev1", "reader.delete_cache", {}, confirmed=True, wait_ms=1000)
+        )
+        req = await wait_frame(ws, "command.request")
+        assert req["requires_confirmation"] is False
+        await svc.handle_event(
+            "dev1",
+            frame(
+                "command.result",
+                command_id=req["command_id"],
+                status="succeeded",
+                completed_state_version=2,
+                result={},
+            ),
+        )
+        record = await asyncio.wait_for(task, timeout=1)
+        assert record["status"] == "succeeded"
+    finally:
+        await cleanup(svc, store, conn)
+
+
+@pytest.mark.asyncio
+async def test_sensitive_settings_require_confirmation_and_send_plain_frame(tmp_path):
+    svc, store, ws, conn = await setup(tmp_path)
+    try:
+        with pytest.raises(TwinError) as exc:
+            await svc.submit_command(
+                "dev1", "settings.set", {"key": "koPassword", "value": "not-a-real-secret"}
+            )
+        assert exc.value.code == "CONFIRMATION_REQUIRED"
+        assert not any(msg.get("type") == "command.request" for msg in ws.sent)
+
+        task = asyncio.create_task(
+            svc.submit_command(
+                "dev1",
+                "settings.set",
+                {"key": "koPassword", "value": "not-a-real-secret"},
+                confirmed=True,
+                wait_ms=1000,
+            )
+        )
+        req = await wait_frame(ws, "command.request")
+        assert req["action"] == "settings.set"
+        assert req["requires_confirmation"] is False
+        assert store.get_command(req["command_id"])["requires_confirmation"] is True
+        await svc.handle_event(
+            "dev1",
+            frame(
+                "command.result",
+                command_id=req["command_id"],
+                status="succeeded",
+                completed_state_version=2,
+                result={"changed": True},
+            ),
+        )
+        record = await asyncio.wait_for(task, timeout=1)
+        assert record["status"] == "succeeded"
+        # Audit records the action/confirmation flags, never the secret value.
+        assert "not-a-real-secret" not in str(store.list_audit("dev1"))
+    finally:
+        await cleanup(svc, store, conn)
+
+
+@pytest.mark.asyncio
+async def test_voice_confirmation_cancel_clears_pending_and_sends_stop(tmp_path):
+    svc, store, ws, conn = await setup(tmp_path)
+    try:
+        prompt = await svc.handle_voice_transcript("dev1", "删除书籍缓存")
+        assert prompt is not None
+        task = asyncio.create_task(svc.handle_voice_transcript("dev1", "取消"))
+        stop_req = await wait_frame(ws, "command.request")
+        assert stop_req["action"] == "tts.stop"
+        assert not any(msg.get("action") == "reader.delete_cache" for msg in ws.sent)
+        await svc.handle_event(
+            "dev1",
+            frame(
+                "command.result",
+                command_id=stop_req["command_id"],
+                status="succeeded",
+                completed_state_version=2,
+                result={},
+            ),
+        )
+        reply = await asyncio.wait_for(task, timeout=1)
+        assert reply == "已取消。"
+        assert "dev1" not in svc._pending_confirmations
+        assert await svc.handle_voice_transcript("dev1", "确认") == "当前没有等待确认的操作。"
+        assert not any(msg.get("type") == "command.request" for msg in ws.sent)
+        events = [e["event"] for e in store.list_audit("dev1")]
+        assert "voice.confirmation_cancelled" in events
+    finally:
+        await cleanup(svc, store, conn)
+
+
+@pytest.mark.asyncio
+async def test_voice_confirmation_expires(tmp_path):
+    svc, store, ws, conn = await setup(tmp_path, TWIN_CONFIRMATION_TTL_SECONDS="0.05")
+    try:
+        prompt = await svc.handle_voice_transcript("dev1", "删除书籍缓存")
+        assert prompt is not None
+        await asyncio.sleep(0.09)
+        reply = await svc.handle_voice_transcript("dev1", "确认")
+        assert "过期" in reply
+        assert not any(msg.get("type") == "command.request" for msg in ws.sent)
+        assert any(e["event"] == "voice.confirmation_expired" for e in store.list_audit("dev1"))
+    finally:
+        await cleanup(svc, store, conn)
+
+
+@pytest.mark.asyncio
+async def test_voice_confirmation_rejected_when_state_version_changes(tmp_path):
+    svc, store, ws, conn = await setup(tmp_path)
+    try:
+        prompt = await svc.handle_voice_transcript("dev1", "删除书籍缓存")
+        assert prompt is not None
+        await svc.handle_event(
+            "dev1",
+            frame(
+                "state.delta",
+                device_id="dev1",
+                schema_version=2,
+                boot_id="boot-a",
+                state_version=2,
+                base_state_version=1,
+                event_id="ev-confirm-change",
+                observed_at="2026-01-01T00:00:02Z",
+                changes={"reader": {"page_index": 4}},
+            ),
+        )
+        reply = await svc.handle_voice_transcript("dev1", "确认")
+        assert "状态已变化" in reply
+        assert not any(msg.get("type") == "command.request" for msg in ws.sent)
+        assert any(e["event"] == "voice.confirmation_stale" for e in store.list_audit("dev1"))
+    finally:
+        await cleanup(svc, store, conn)
+
+
+@pytest.mark.asyncio
+async def test_voice_confirmation_survives_voice_screen_and_battery_jitter(tmp_path):
+    svc, store, ws, conn = await setup(tmp_path)
+    try:
+        prompt = await svc.handle_voice_transcript("dev1", "删除书籍缓存")
+        assert prompt is not None
+        # The voice screen itself moves audio_state / playback.tts while it
+        # records or speaks, and battery percentage drifts independently. Those
+        # fields must not invalidate the staged spoken confirmation.
+        await svc.handle_event(
+            "dev1",
+            frame(
+                "state.delta",
+                device_id="dev1",
+                schema_version=2,
+                boot_id="boot-a",
+                state_version=2,
+                base_state_version=1,
+                event_id="ev-jitter",
+                observed_at="2026-01-01T00:00:02Z",
+                changes={
+                    "device": {"audio_state": "speaking", "battery_percent": 71},
+                    "playback": {"tts": "speaking"},
+                },
+            ),
+        )
+        assert store.get_device("dev1")["state_version"] == 2
+        assert store.get_device("dev1")["state"]["device"]["audio_state"] == "speaking"
+
+        task = asyncio.create_task(svc.handle_voice_transcript("dev1", "确认"))
+        req = await wait_frame(ws, "command.request")
+        assert req["action"] == "reader.delete_cache"
+        assert req["requires_confirmation"] is False
+        assert store.get_command(req["command_id"])["requires_confirmation"] is True
+        await svc.handle_event(
+            "dev1",
+            frame(
+                "command.result",
+                command_id=req["command_id"],
+                status="succeeded",
+                started_state_version=2,
+                completed_state_version=3,
+                result={},
+            ),
+        )
+        reply = await asyncio.wait_for(task, timeout=1)
+        assert reply == "已删除书籍缓存并返回首页。"
+        events = [e["event"] for e in store.list_audit("dev1")]
+        assert "voice.confirmation_stale" not in events
+        assert "voice.confirmation_confirmed" in events
+        confirmation_entries = [
+            e for e in store.list_audit("dev1") if e["event"].startswith("voice.confirmation_")
+        ]
+        # Audit records action names/hashes only, never jitter field values.
+        for entry in confirmation_entries:
+            detail = entry.get("detail") or {}
+            assert "audio_state" not in detail and "battery_percent" not in detail
+            assert "tts" not in detail and "speaking" not in json.dumps(detail)
+    finally:
+        await cleanup(svc, store, conn)
+
+
+@pytest.mark.asyncio
+async def test_voice_confirmation_stale_audit_records_paths_without_values(tmp_path):
+    svc, store, ws, conn = await setup(tmp_path)
+    try:
+        prompt = await svc.handle_voice_transcript("dev1", "删除书籍缓存")
+        assert prompt is not None
+        await svc.handle_event(
+            "dev1",
+            frame(
+                "state.delta",
+                device_id="dev1",
+                schema_version=2,
+                boot_id="boot-a",
+                state_version=2,
+                base_state_version=1,
+                event_id="ev-screen-change",
+                observed_at="2026-01-01T00:00:02Z",
+                changes={"reader": {"screen": "menu"}},
+            ),
+        )
+        assert await svc.handle_voice_transcript("dev1", "确认") == "设备状态已变化，请重新说出指令。"
+        assert not any(msg.get("type") == "command.request" for msg in ws.sent)
+        stale = next(e for e in store.list_audit("dev1") if e["event"] == "voice.confirmation_stale")
+        assert stale["detail"]["changedPaths"] == ["reader.screen"]
+        assert "menu" not in json.dumps(stale["detail"])
+    finally:
+        await cleanup(svc, store, conn)
+
+
+@pytest.mark.asyncio
+async def test_voice_confirmation_rejected_when_boot_id_changes(tmp_path):
+    svc, store, ws, conn = await setup(tmp_path)
+    try:
+        prompt = await svc.handle_voice_transcript("dev1", "删除书籍缓存")
+        assert prompt is not None
+        new_boot = snapshot(boot="boot-b", event="ev-reboot")
+        await svc.handle_event(
+            "dev1",
+            frame("state.snapshot", **{k: v for k, v in new_boot.items() if k not in ("type", "protocol_version")}),
+        )
+        reply = await svc.handle_voice_transcript("dev1", "确认")
+        assert "状态已变化" in reply
+        assert not any(msg.get("type") == "command.request" for msg in ws.sent)
+    finally:
+        await cleanup(svc, store, conn)
+
+
+@pytest.mark.asyncio
+async def test_voice_confirmation_survives_noise_and_is_superseded_by_new_command(tmp_path):
+    svc, store, ws, conn = await setup(tmp_path)
+    try:
+        prompt = await svc.handle_voice_transcript("dev1", "删除书籍缓存")
+        assert prompt is not None
+        noise_turn = await svc.handle_voice_turn("dev1", "嗯")
+        assert noise_turn.reply == "没有听清，请说确认或取消。"
+        assert noise_turn.follow_up is True
+        assert "dev1" in svc._pending_confirmations
+
+        task = asyncio.create_task(svc.handle_voice_transcript("dev1", "下一页"))
+        req = await wait_frame(ws, "command.request")
+        assert req["action"] == "reader.next_page"
+        assert not any(msg.get("action") == "reader.delete_cache" for msg in ws.sent)
+        await svc.handle_event(
+            "dev1",
+            frame(
+                "command.result",
+                command_id=req["command_id"],
+                status="succeeded",
+                completed_state_version=2,
+                result={"page_index": 4},
+            ),
+        )
+        reply = await asyncio.wait_for(task, timeout=1)
+        assert reply == "已翻到下一页，第 4 页。"
+        assert "dev1" not in svc._pending_confirmations
+        assert any(e["event"] == "voice.confirmation_superseded" for e in store.list_audit("dev1"))
+    finally:
+        await cleanup(svc, store, conn)
+
+
+@pytest.mark.asyncio
+async def test_low_quality_transcripts_clarify_without_device_or_llm(tmp_path):
+    from relay.transcript import LOW_QUALITY_CLARIFY_REPLY
+
+    svc, store, ws, conn = await setup(tmp_path)
+    try:
+        for text in ("", "。", "嗯", "嗯嗯嗯", "啊啊", "呃那个"):
+            turn = await svc.handle_voice_turn("dev1", text)
+            assert turn.reply == LOW_QUALITY_CLARIFY_REPLY
+            assert turn.follow_up is True
+        assert not any(msg.get("type") == "command.request" for msg in ws.sent)
+        events = [e["event"] for e in store.list_audit("dev1")]
+        assert events.count("voice.clarification") == 6
+        # A normal unmatched question still falls through (to review/LLM).
+        unmatched = await svc.handle_voice_turn("dev1", "请解释一下这句话")
+        assert unmatched.reply is None
+        assert unmatched.follow_up is False
+    finally:
+        await cleanup(svc, store, conn)
+
+
+@pytest.mark.asyncio
+async def test_book_choice_question_marks_follow_up_and_next_turn_executes(tmp_path):
+    svc, store, ws, conn = await setup(tmp_path)
+    try:
+        books = [
+            {"path": "/books/三体一.epub", "title": "三体一"},
+            {"path": "/books/三体二.epub", "title": "三体二"},
+        ]
+        await svc.handle_event("dev1", frame("catalog.chunk", offset=0, total=1, books=books))
+        ask = await svc.handle_voice_turn("dev1", "打开三体")
+        assert ask.reply is not None and "第一本" in ask.reply and "第二本" in ask.reply
+        assert ask.follow_up is True
+        assert not any(msg.get("type") == "command.request" for msg in ws.sent)
+
+        task = asyncio.create_task(svc.handle_voice_turn("dev1", "第二本"))
+        req = await wait_frame(ws, "command.request")
+        assert req["action"] == "app.open_book"
+        assert req["params"] == {"query": "/books/三体二.epub"}
+        await svc.handle_event(
+            "dev1",
+            frame(
+                "command.result",
+                command_id=req["command_id"],
+                status="succeeded",
+                completed_state_version=2,
+                result={"book_title": "三体二"},
+            ),
+        )
+        result = await asyncio.wait_for(task, timeout=1)
+        assert result.reply == "已打开《三体二》。"
+        assert result.follow_up is False
+    finally:
+        await cleanup(svc, store, conn)
+
+
+@pytest.mark.asyncio
+async def test_cancel_all_interrupts_compound_plan_between_steps(tmp_path):
+    svc, store, ws, conn = await setup(tmp_path)
+    try:
+        task = asyncio.create_task(
+            svc.handle_voice_transcript("dev1", "翻到第 4 页，然后下一页")
+        )
+        req = await wait_frame(ws, "command.request")
+        assert req["action"] == "reader.goto_page"
+        await svc.handle_event(
+            "dev1",
+            frame(
+                "command.result",
+                command_id=req["command_id"],
+                status="succeeded",
+                started_state_version=1,
+                completed_state_version=2,
+                result={"page_index": 4},
+            ),
+        )
+        await svc.cancel_all_commands("dev1", "user_cancel")
+        await svc.handle_event(
+            "dev1",
+            frame(
+                "state.delta",
+                device_id="dev1",
+                schema_version=2,
+                boot_id="boot-a",
+                state_version=2,
+                base_state_version=1,
+                event_id="ev-cancel-delta",
+                observed_at="2026-01-01T00:00:02Z",
+                changes={"reader": {"page_index": 4}},
+            ),
+        )
+        reply = await asyncio.wait_for(task, timeout=1)
+        assert reply == "已翻到第 4 页。已取消。"
+        await asyncio.sleep(0.05)
+        assert not any(msg.get("type") == "command.request" for msg in ws.sent)
+        assert any(e["event"] == "voice.plan_cancelled" for e in store.list_audit("dev1"))
+    finally:
+        await cleanup(svc, store, conn)
+
+
+@pytest.mark.asyncio
+async def test_voice_waits_briefly_for_reconnecting_known_device(tmp_path):
+    svc, store, ws, conn = await setup(tmp_path, TWIN_CONTROL_READY_WAIT_MS="500")
+    ws2 = FakeWebSocket()
+    try:
+        await svc.disconnect("dev1", conn)
+        task = asyncio.create_task(svc.handle_voice_transcript("dev1", "下一页"))
+        await asyncio.sleep(0.05)
+        assert not any(msg.get("type") == "command.request" for msg in ws.sent)
+        conn2 = await svc.connect("dev1", ws2)
+        await wait_frame(ws2, "state.request_snapshot")
+        await svc.handle_event(
+            "dev1",
+            frame("state.snapshot", **{k: v for k, v in snapshot(event="ev-reconnect").items() if k not in ("type", "protocol_version")}),
+        )
+        req = await wait_frame(ws2, "command.request")
+        assert req["action"] == "reader.next_page"
+        await svc.handle_event(
+            "dev1",
+            frame(
+                "command.result",
+                command_id=req["command_id"],
+                status="succeeded",
+                completed_state_version=2,
+                result={"page_index": 4},
+            ),
+        )
+        reply = await asyncio.wait_for(task, timeout=1)
+        assert reply == "已翻到下一页，第 4 页。"
+        events = [e["event"] for e in store.list_audit("dev1")]
+        assert "voice.readiness_recovered" in events
+    finally:
+        await cleanup(svc, store, conn)
+
+
+@pytest.mark.asyncio
+async def test_voice_readiness_timeout_is_bounded_and_audited(tmp_path):
+    svc, store, ws, conn = await setup(tmp_path, TWIN_CONTROL_READY_WAIT_MS="60")
+    try:
+        await svc.disconnect("dev1", conn)
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        reply = await svc.handle_voice_transcript("dev1", "下一页")
+        elapsed = loop.time() - started
+        assert reply == "设备控制连接未就绪，无法执行。"
+        assert elapsed < 0.5
+        assert not any(msg.get("type") == "command.request" for msg in ws.sent)
+        timeout_audit = next(e for e in store.list_audit("dev1") if e["event"] == "voice.readiness_timeout")
+        assert timeout_audit["detail"]["code"] == "DEVICE_OFFLINE"
+    finally:
+        await cleanup(svc, store, conn)
+
+
+@pytest.mark.asyncio
+async def test_never_seen_device_fails_fast_without_readiness_wait(tmp_path):
+    svc, store, ws, conn = await setup(tmp_path, TWIN_CONTROL_READY_WAIT_MS="2000")
+    try:
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        reply = await svc.handle_voice_transcript("ghost", "下一页")
+        assert reply == "设备控制连接未就绪，无法执行。"
+        assert loop.time() - started < 0.2
+        assert not any(msg.get("type") == "command.request" for msg in ws.sent)
+    finally:
+        await cleanup(svc, store, conn)

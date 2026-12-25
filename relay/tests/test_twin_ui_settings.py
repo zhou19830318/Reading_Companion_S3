@@ -186,7 +186,7 @@ def test_settings_tools_validate_types_ranges_and_keys():
     assert validate_command("settings.set", {"key": "soundFeedback", "value": True}, None)["params"]["value"] is True
     assert validate_command("settings.set", {"key": "soundFeedback", "value": 1}, None)["params"]["value"] is True
     assert validate_command("settings.set", {"key": "fontSize", "value": 3}, None)["params"]["value"] == 3
-    assert validate_command("settings.set", {"key": "koUsername", "value": "abc"}, None)["params"]["value"] == "abc"
+    assert validate_command("settings.set", {"key": "koUsername", "value": "abc"}, None, confirmed=True)["params"]["value"] == "abc"
 
     cases = [
         ({"key": "volume", "value": 101}, "OUT_OF_RANGE"),
@@ -202,8 +202,18 @@ def test_settings_tools_validate_types_ranges_and_keys():
     ]
     for params, code in cases:
         with pytest.raises(ToolError) as exc:
-            validate_command("settings.set", params, None)
+            validate_command("settings.set", params, None, confirmed=True)
         assert exc.value.code == code
+
+    # Sensitive credential/sync settings need an explicit confirmation, while
+    # ordinary settings stay on the single-step path.
+    for key in ("koUsername", "koPassword", "koServerUrl"):
+        validated = validate_command("settings.set", {"key": key, "value": "x"}, None, confirmed=True)
+        assert validated["requires_confirmation"] is True
+        with pytest.raises(ToolError) as exc:
+            validate_command("settings.set", {"key": key, "value": "x"}, None)
+        assert exc.value.code == "CONFIRMATION_REQUIRED"
+    assert validate_command("settings.set", {"key": "volume", "value": 50}, None)["requires_confirmation"] is False
 
 
 # ------------------------------------------------------------------- voice
