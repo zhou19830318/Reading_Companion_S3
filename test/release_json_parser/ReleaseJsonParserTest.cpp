@@ -3,6 +3,7 @@
 #include <cstring>
 #include <string>
 
+#include "lib/JsonParser/FirmwareManifestParser.h"
 #include "lib/JsonParser/ReleaseJsonParser.h"
 
 namespace {
@@ -467,6 +468,72 @@ TEST(ReleaseJsonParser, ArraysAtTopLevel) {
   EXPECT_TRUE(p.foundFirmware());
   EXPECT_STREQ(p.getTagName(), "v7.0");
   EXPECT_EQ(p.getFirmwareSize(), 7070u);
+}
+
+TEST(ReleaseJsonParser, BoardSpecificAssetMatcher) {
+  const char* json = R"({
+      "tag_name": "v1.19.4",
+      "assets": [
+        {"name": "manifest.json", "browser_download_url": "https://example.com/manifest.json", "size": 346},
+        {"name": "onepage-c61-firmware-v1.19.4.bin", "browser_download_url": "https://example.com/c61.bin", "size": 6713392},
+        {"name": "onepage-s3-firmware-v1.19.4.bin", "browser_download_url": "https://example.com/s3.bin", "size": 6590224}
+      ]
+    })";
+
+  ReleaseJsonParser s3;
+  s3.setFirmwareAssetMatcher("onepage-s3-firmware-", ".bin");
+  s3.feed(json, strlen(json));
+  EXPECT_TRUE(s3.foundFirmware());
+  EXPECT_STREQ(s3.getTagName(), "v1.19.4");
+  EXPECT_STREQ(s3.getFirmwareUrl(), "https://example.com/s3.bin");
+  EXPECT_EQ(s3.getFirmwareSize(), 6590224u);
+
+  ReleaseJsonParser c61;
+  c61.setFirmwareAssetMatcher("onepage-c61-firmware-", ".bin");
+  c61.feed(json, strlen(json));
+  EXPECT_TRUE(c61.foundFirmware());
+  EXPECT_STREQ(c61.getFirmwareUrl(), "https://example.com/c61.bin");
+
+  ReleaseJsonParser missing;
+  missing.setFirmwareAssetMatcher("onepage-c3-firmware-", ".bin");
+  missing.feed(json, strlen(json));
+  EXPECT_FALSE(missing.foundFirmware());
+}
+
+TEST(FirmwareManifestParser, ParsesVersionAndPath) {
+  const char* json = R"({
+      "name": "OnePage",
+      "version": "1.19.5",
+      "new_install_prompt_erase": false,
+      "builds": [
+        {
+          "chipFamily": "ESP32-S3",
+          "parts": [
+            {
+              "path": "https://github.com/zhou19830318/Reading_Companion_S3/releases/download/v1.19.5/onepage-s3-firmware-v1.19.5.bin",
+              "offset": 0
+            }
+          ]
+        }
+      ]
+    })";
+
+  FirmwareManifestParser parser;
+  parser.feed(json, strlen(json));
+  EXPECT_TRUE(parser.foundVersion());
+  EXPECT_TRUE(parser.foundFirmware());
+  EXPECT_STREQ(parser.getVersion(), "1.19.5");
+  EXPECT_STREQ(parser.getFirmwareUrl(),
+               "https://github.com/zhou19830318/Reading_Companion_S3/releases/download/v1.19.5/"
+               "onepage-s3-firmware-v1.19.5.bin");
+}
+
+TEST(FirmwareManifestParser, IgnoresNonBinPaths) {
+  const char* json = R"({"version":"1.0.0","builds":[{"parts":[{"path":"https://example.com/page.html"}]}]})";
+  FirmwareManifestParser parser;
+  parser.feed(json, strlen(json));
+  EXPECT_TRUE(parser.foundVersion());
+  EXPECT_FALSE(parser.foundFirmware());
 }
 
 TEST(ReleaseJsonParser, ResetAndReuse) {

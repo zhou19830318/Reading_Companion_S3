@@ -510,6 +510,9 @@ class VoiceActivity final : public Activity {
   bool relayEndSent_ = false;  // audio.end on the wire; only session.done/error left
   // Flags set by the event notifier (inside relay_->poll() on this task):
   bool relayDone_ = false;
+  // session.done.followUp: after the reply/TTS finishes, reopen the mic for
+  // the next turn (confirmation/clarification/book choice) without a wake.
+  bool relayFollowUp_ = false;
   bool relayError_ = false;
   bool relayRetryable_ = false;
   VoiceRelay::ErrorCode relayErrorCode_ = VoiceRelay::ErrorCode::None;

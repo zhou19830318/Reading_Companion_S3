@@ -645,8 +645,8 @@ async def voice_stream(websocket: WebSocket) -> None:
                 command_handler = None
                 twin_service_obj = getattr(websocket.app.state, "twin_service", None)
                 if twin_service_obj is not None:
-                    async def _voice_command(dev_id: str, transcript: str, _svc=twin_service_obj) -> str | None:
-                        return await _svc.handle_voice_transcript(dev_id, transcript)
+                    async def _voice_command(dev_id: str, transcript: str, _svc=twin_service_obj):
+                        return await _svc.handle_voice_turn(dev_id, transcript)
 
                     command_handler = _voice_command
                 session = VoiceSession(
@@ -977,8 +977,13 @@ async def twin_simulate_voice(request: Request, device_id: str, body: TwinVoiceB
     if denied is not None:
         return denied
     service = request.app.state.twin_service
-    reply = await service.handle_voice_transcript(device_id, body.text.strip())
-    return {"ok": True, "matched": reply is not None, "reply": reply}
+    turn = await service.handle_voice_turn(device_id, body.text.strip())
+    return {
+        "ok": True,
+        "matched": turn.reply is not None,
+        "reply": turn.reply,
+        "followUp": turn.follow_up,
+    }
 
 
 # --------------------------------------------------------------------------

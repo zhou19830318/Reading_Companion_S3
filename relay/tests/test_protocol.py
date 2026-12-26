@@ -153,6 +153,11 @@ def test_frame_builders():
 
     done = json.loads(protocol.session_done("r1", "s1", {"connect": 10, "asrFinal": None}))
     assert done["latencyMs"] == {"connect": 10}
+    assert "followUp" not in done
+    follow = json.loads(protocol.session_done("r1", "s1", {"connect": 10}, follow_up=True))
+    assert follow["followUp"] is True
+    final = json.loads(protocol.session_done("r1", "s1", {"connect": 10}, follow_up=False))
+    assert "followUp" not in final
 
 
 def test_audio_frame_contract_constants():

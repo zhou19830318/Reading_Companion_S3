@@ -13,6 +13,7 @@
 #include <memory>
 
 #include "OtaBootSwitch.h"
+#include "wakeword/WakeWordDetector.h"
 
 namespace firmware_flash {
 
@@ -26,6 +27,57 @@ constexpr size_t SHA_TRAILER = 32;
 constexpr uint8_t CHECKSUM_SEED = 0xEF;
 constexpr size_t HEADER_SIZE = 24;
 constexpr size_t SEG_HEADER_SIZE = 8;
+// Release firmware is a merged 0x0 image: bootloader @0x0, partition table
+// @0x8000, app image @0x10000 (see .github/workflows/release.yml). The raw
+// OTA partition only accepts the app image, so both validation and flashing
+// detect that layout and operate on the app slice. Plain app-only images
+// (firmware.bin from a local build) are still accepted unchanged.
+constexpr size_t MERGED_PARTITION_TABLE_OFFSET = 0x8000;
+constexpr size_t MERGED_APP_OFFSET = 0x10000;
+constexpr uint8_t PARTITION_MAGIC_0 = 0xAA;
+constexpr uint8_t PARTITION_MAGIC_1 = 0x50;
+
+struct ImageLayout {
+  size_t appOffset = 0;
+  size_t appSize = 0;
+  bool merged = false;
+};
+
+// Validation and flashing run on the main task for tens of seconds. Pause the
+// wake-word task for that window: its I2S consumer otherwise spins on short
+// reads while flash cache is disabled and starves IDLE1 until the 30 s TWDT
+// reboots the device. Nested guards are safe (isSuspended tracks the owner).
+struct WakeWordPauseGuard {
+  const bool wasSuspended = WAKE_WORD.isSuspended();
+  WakeWordPauseGuard() { WAKE_WORD.suspend(); }
+  ~WakeWordPauseGuard() {
+    if (!wasSuspended) WAKE_WORD.resume();
+  }
+};
+
+Result detectImageLayout(HalFile& file, ImageLayout& layout) {
+  const size_t fileSize = file.fileSize();
+  if (!file.seek(0)) return Result::READ_FAIL;
+  uint8_t first = 0;
+  if (file.read(&first, 1) != 1) return Result::READ_FAIL;
+  if (first != ESP_IMAGE_MAGIC) return Result::BAD_MAGIC;
+
+  layout.appOffset = 0;
+  layout.appSize = fileSize;
+  layout.merged = false;
+  if (fileSize >= MERGED_APP_OFFSET + MIN_FIRMWARE_SIZE) {
+    uint8_t partMagic[2] = {0, 0};
+    if (!file.seek(MERGED_PARTITION_TABLE_OFFSET) || file.read(partMagic, 2) != 2) return Result::READ_FAIL;
+    uint8_t appMagic = 0;
+    if (!file.seek(MERGED_APP_OFFSET) || file.read(&appMagic, 1) != 1) return Result::READ_FAIL;
+    if (partMagic[0] == PARTITION_MAGIC_0 && partMagic[1] == PARTITION_MAGIC_1 && appMagic == ESP_IMAGE_MAGIC) {
+      layout.appOffset = MERGED_APP_OFFSET;
+      layout.appSize = fileSize - MERGED_APP_OFFSET;
+      layout.merged = true;
+    }
+  }
+  return Result::OK;
+}
 }  // namespace
 
 const char* resultName(Result r) {
@@ -81,19 +133,29 @@ Result feedHashAndChecksum(HalFile& file, size_t length, uint8_t* xorAccum, mbed
       *xorAccum = acc;
     }
     remaining -= want;
+    // Let the idle task run on single-core C61 builds (TWDT checks IDLE0).
+    delay(1);
   }
   return Result::OK;
 }
 }  // namespace
 
 Result validateImageFile(const char* sdPath, size_t partitionSize) {
+  const WakeWordPauseGuard wakePause;
   HalFile file;
   if (!Storage.openFileForRead("FLASH", sdPath, file) || !file) {
     LOG_ERR("FLASH", "validate: open failed: %s", sdPath);
     return Result::OPEN_FAIL;
   }
 
-  const size_t fileSize = file.fileSize();
+  ImageLayout layout;
+  const Result layoutRes = detectImageLayout(file, layout);
+  if (layoutRes != Result::OK) {
+    LOG_ERR("FLASH", "validate: image header check failed: %s", resultName(layoutRes));
+    file.close();
+    return layoutRes;
+  }
+  const size_t fileSize = layout.appSize;
   if (fileSize < MIN_FIRMWARE_SIZE) {
     LOG_ERR("FLASH", "validate: too small: %u", static_cast<unsigned>(fileSize));
     file.close();
@@ -105,6 +167,13 @@ Result validateImageFile(const char* sdPath, size_t partitionSize) {
     file.close();
     return Result::TOO_LARGE;
   }
+  if (!file.seek(layout.appOffset)) {
+    LOG_ERR("FLASH", "validate: seek to app offset %u failed", static_cast<unsigned>(layout.appOffset));
+    file.close();
+    return Result::READ_FAIL;
+  }
+  LOG_DBG("FLASH", "validate: %s appOffset=%u appSize=%u", layout.merged ? "merged" : "app-only",
+          static_cast<unsigned>(layout.appOffset), static_cast<unsigned>(fileSize));
 
   uint8_t header[HEADER_SIZE];
   if (file.read(header, HEADER_SIZE) != static_cast<int>(HEADER_SIZE)) {
@@ -227,6 +296,7 @@ Result validateImageFile(const char* sdPath, size_t partitionSize) {
 }
 
 Result flashFromSdPath(const char* sdPath, ProgressCb onProgress, void* ctx, bool alreadyValidated) {
+  const WakeWordPauseGuard wakePause;
   // Resolve destination first so we can size-check during validation. The full image-integrity
   // pass below verifies header, segment table, XOR checksum and SHA256 trailer end-to-end before
   // we touch otadata, so a truncated/corrupted .bin can never become the next boot target.
@@ -254,9 +324,34 @@ Result flashFromSdPath(const char* sdPath, ProgressCb onProgress, void* ctx, boo
     return Result::OPEN_FAIL;
   }
 
-  const size_t firmwareSize = file.fileSize();
-  LOG_INF("FLASH", "src=%s size=%u dest=%s @0x%x partsize=%u", sdPath, static_cast<unsigned>(firmwareSize), dest->label,
-          static_cast<unsigned>(dest->address), static_cast<unsigned>(dest->size));
+  ImageLayout layout;
+  const Result layoutRes = detectImageLayout(file, layout);
+  if (layoutRes != Result::OK) {
+    LOG_ERR("FLASH", "image header check failed: %s", resultName(layoutRes));
+    file.close();
+    return layoutRes;
+  }
+  if (layout.appSize < MIN_FIRMWARE_SIZE) {
+    LOG_ERR("FLASH", "app image too small: %u", static_cast<unsigned>(layout.appSize));
+    file.close();
+    return Result::TOO_SMALL;
+  }
+  if (layout.appSize > dest->size) {
+    LOG_ERR("FLASH", "app image too large: %u > %u", static_cast<unsigned>(layout.appSize),
+            static_cast<unsigned>(dest->size));
+    file.close();
+    return Result::TOO_LARGE;
+  }
+  if (!file.seek(layout.appOffset)) {
+    LOG_ERR("FLASH", "seek to app offset %u failed", static_cast<unsigned>(layout.appOffset));
+    file.close();
+    return Result::READ_FAIL;
+  }
+  const size_t firmwareSize = layout.appSize;
+  LOG_INF("FLASH", "src=%s %s offset=%u size=%u dest=%s @0x%x partsize=%u", sdPath,
+          layout.merged ? "merged" : "app-only", static_cast<unsigned>(layout.appOffset),
+          static_cast<unsigned>(firmwareSize), dest->label, static_cast<unsigned>(dest->address),
+          static_cast<unsigned>(dest->size));
 
   auto buffer = std::unique_ptr<uint8_t[]>(new (std::nothrow) uint8_t[CHUNK]);
   if (!buffer) {

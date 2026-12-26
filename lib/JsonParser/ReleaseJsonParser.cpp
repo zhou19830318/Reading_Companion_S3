@@ -30,9 +30,16 @@ void ReleaseJsonParser::reset() {
   firmwareSize = 0;
   tagFound = false;
   firmwareFound = false;
+  safeCopy(assetPrefix, sizeof(assetPrefix), "firmware.bin", 12);
+  assetSuffix[0] = '\0';
   currentAssetName[0] = '\0';
   currentAssetUrl[0] = '\0';
   currentAssetSize = 0;
+}
+
+void ReleaseJsonParser::setFirmwareAssetMatcher(const char* prefix, const char* suffix) {
+  safeCopy(assetPrefix, sizeof(assetPrefix), prefix != nullptr ? prefix : "", prefix != nullptr ? strlen(prefix) : 0);
+  safeCopy(assetSuffix, sizeof(assetSuffix), suffix != nullptr ? suffix : "", suffix != nullptr ? strlen(suffix) : 0);
 }
 
 void ReleaseJsonParser::feed(const char* data, size_t len) { parser.feed(data, len); }
@@ -43,8 +50,18 @@ const char* ReleaseJsonParser::getTagName() const { return tagName; }
 const char* ReleaseJsonParser::getFirmwareUrl() const { return firmwareUrl; }
 size_t ReleaseJsonParser::getFirmwareSize() const { return firmwareSize; }
 
+bool ReleaseJsonParser::matchesFirmwareAsset() const {
+  if (assetSuffix[0] == '\0') return strcmp(currentAssetName, assetPrefix) == 0;
+  const size_t nameLen = strlen(currentAssetName);
+  const size_t prefixLen = strlen(assetPrefix);
+  const size_t suffixLen = strlen(assetSuffix);
+  if (prefixLen + suffixLen > nameLen) return false;
+  return strncmp(currentAssetName, assetPrefix, prefixLen) == 0 &&
+         strcmp(currentAssetName + nameLen - suffixLen, assetSuffix) == 0;
+}
+
 void ReleaseJsonParser::commitAsset() {
-  if (strcmp(currentAssetName, "firmware.bin") == 0) {
+  if (matchesFirmwareAsset()) {
     memcpy(firmwareUrl, currentAssetUrl, sizeof(firmwareUrl));
     firmwareSize = currentAssetSize;
     firmwareFound = true;

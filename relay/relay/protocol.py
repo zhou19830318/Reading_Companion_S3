@@ -278,15 +278,22 @@ def llm_final(
     return _dumps(out)
 
 
-def session_done(request_id: str, session_id: str, latency_ms: dict[str, int | None]) -> str:
-    return _dumps(
-        {
-            "type": "session.done",
-            "requestId": request_id,
-            "sessionId": session_id,
-            "latencyMs": {k: v for k, v in latency_ms.items() if v is not None},
-        }
-    )
+def session_done(
+    request_id: str,
+    session_id: str,
+    latency_ms: dict[str, int | None],
+    *,
+    follow_up: bool = False,
+) -> str:
+    payload: dict[str, Any] = {
+        "type": "session.done",
+        "requestId": request_id,
+        "sessionId": session_id,
+        "latencyMs": {k: v for k, v in latency_ms.items() if v is not None},
+    }
+    if follow_up:
+        payload["followUp"] = True
+    return _dumps(payload)
 
 
 def error_event(

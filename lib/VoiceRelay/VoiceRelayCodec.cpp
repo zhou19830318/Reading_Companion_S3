@@ -113,6 +113,7 @@ enum class Field : uint8_t {
   Code,
   Message,
   Retryable,
+  FollowUp,
   Seq,
   // /api/v1/chat error bodies: {"error": "UNAUTHORIZED"} — a second token
   // shape the same name table already covers.
@@ -184,6 +185,7 @@ Field classifyKey(const char* k, size_t n) {
       if (memcmp(k, "asrFinal", 8) == 0) return Field::LatAsrFinal;
       if (memcmp(k, "llmFinal", 8) == 0) return Field::LatLlmFinal;
       if (memcmp(k, "accepted", 8) == 0) return Field::Accepted;
+      if (memcmp(k, "followUp", 8) == 0) return Field::FollowUp;
       return Field::None;
     case 9:
       if (memcmp(k, "requestId", 9) == 0) return Field::RequestId;
@@ -435,6 +437,8 @@ struct ParseState {
     if (st->field == Field::Retryable) {
       st->retryableSeen = true;
       st->out->retryable = value;
+    } else if (st->field == Field::FollowUp) {
+      st->out->followUp = value;
     }
   }
 

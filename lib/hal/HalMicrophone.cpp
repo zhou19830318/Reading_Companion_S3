@@ -31,8 +31,8 @@ constexpr size_t RAW_WORDS_PER_READ = 256;
 // ~8 ms of audio at 128 KB/s).
 constexpr uint32_t READ_TIMEOUT_MS = 200;
 
-constexpr int32_t GAIN_Q15 = 32768;                        // 1.0x, tunable
-constexpr int32_t DC_ALPHA_Q15 = 32604;                    // ~0.995 one-pole HP
+constexpr int32_t GAIN_Q15 = 32768;      // 1.0x, tunable
+constexpr int32_t DC_ALPHA_Q15 = 32604;  // ~0.995 one-pole HP
 
 // Bring-up diagnostics: log the first few driver reads so we can tell "no data"
 // (timeout / all-zero words) apart from a filter problem. `ones` reports the PDM

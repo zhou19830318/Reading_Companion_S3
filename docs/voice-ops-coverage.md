@@ -433,6 +433,48 @@ Test/build results at 2026-12-23: relay `676 passed` (including
 (Flash 6,523,319 B / 91.3%, RAM 136,800 B / 41.7%); the resulting firmware
 was flashed and verified above. The local worktree changes remain uncommitted.
 
+### 2026-12-25 语音控制 P0/P1 增量
+
+本增量加入：敏感动作两阶段口述确认（`reader.delete_cache` 及
+`koUsername`/`koPassword`/`koServerUrl` 设置，绑定 `boot_id` 与稳定投影摘要，
+默认 TTL 60 s）、待确认/低质量/书目多选/LLM clarify 的 `followUp` 自动续听、
+低质量转写澄清（只依据可观测信号，不伪造 ASR 置信度）、控制连接/状态就绪有界
+等待与统一取消、分段时延字段，以及离线固定任务评测基线
+（`relay/tests/test_voice_eval_baseline.py`，说明见
+`docs/voice-eval-baseline.md`）。
+
+部署与烧录：
+
+- relay 打包并部署到 `118.25.20.250`：release `20261225-142223`，
+  `reading-companion-relay.service` `active`，通过 nginx `:8080` 健康检查正常，
+  设备 `reading-companion-S003` 在重启后自动重连（`control_connected=true`）。
+- 固件 `onepage_s3` 从同一工作树构建并烧录到真实 S3 设备（构建版本 1.19.3，
+  发布为 1.19.4，仅版本号与文档更新；含 `VoiceRelayCodec` 的 `followUp` 字段
+  解析与 `VoiceActivity` 自动续听状态机）。
+- GitHub Release `v1.19.4` 由标签触发 CI 构建并上传 `onepage-s3-firmware-v1.19.4.bin`、
+  `onepage-c61-firmware-v1.19.4.bin` 与 `manifest.json`。
+
+真机串口 PCM 验证（仅用 `CMD:VOICE_RX_BUF` 注入 16 kHz s16le PCM，未使用
+电脑喇叭/外放；`followup_verify.py`，2026-12-25 14:24-14:27，全部断言通过）：
+
+| 场景 | 注入序列 | 实测结果 |
+| --- | --- | --- |
+| 打开书籍进入 Reader | 全屏 `GO_VOICE`（`mode=review`）→ `open_book.pcm` | 串口确认 `relay round: mode=review`；语音关闭后进入 `EpubReader`，投影 `reader.screen=reader`、`book_title=博弈论`，TTS/音频回到 `idle`。 |
+| 低质量噪声澄清 + 自动续听 + 孤立确认 | `WAKE` → `noise.pcm` → 等 `follow-up listening` → `confirm.pcm`（不再唤醒） | 审计 `voice.clarification`；`followUp=true`；串口出现 `follow-up listening` 与 `listening (vad ...)`；第二段 PCM 触发 `listening (external PCM took over auto follow-up)`；无待确认操作时“确认”不产生任何命令/确认审计；无再次续听；回到 Reader。 |
+| 暂存删除缓存 → 自动续听 → 取消 | `delete_cache.pcm` → `cancel.pcm`（不再唤醒） | 第一轮审计 `voice.confirmation_required`，无设备命令；第二轮 `voice.confirmation_cancelled`，仅下发 `tts.stop` 且 `status=succeeded`；无 `reader.delete_cache` 命令；回到 Reader。 |
+| 暂存 → 待确认中低质量 → 确认执行 | `delete_cache.pcm` → `noise.pcm` → `confirm.pcm`（不再唤醒） | 待确认低质量回复要求“确认或取消”并继续续听；确认后审计 `voice.confirmation_required`、`voice.confirmation_confirmed`，无 `confirmation_stale`；命令记录 `action=reader.delete_cache`、`requires_confirmation=true`、`status=succeeded`，审计 `command.sent` 帧参数为 `requiresConfirmation=false, confirmed=true`；TTS 后音态/投影回到 Home，Voice 关闭。 |
+| 暂存后 Back 本地退出续听 → TTL 过期 | 打开书籍 → `delete_cache.pcm` → 串口 `KEY back` → 等待 >60 s → `WAKE` + `confirm.pcm` | Back 回到 Reader 且 `audio_state=idle`；TTL 后确认审计 `voice.confirmation_expired`，无 `voice.confirmation_confirmed`，无新命令，无再次续听；结束 `GO_HOME` 后投影 `ui.screen=home`。 |
+
+验证口径说明：实时录音期间固件按设计暂停 twin 控制轮询（保护 8 ms I2S
+DMA 环），因此 API 投影不会在 `listening` 瞬间更新 `audio_state`；本表以串口
+`follow-up listening` / `listening (vad ...)` 作为自动续听开录的观测依据，API 侧
+核对审计事件、命令记录和最终投影。声学 PDM 麦克风路径不在本轮串口 PCM 验证
+范围内。
+
+测试结果（2026-12-25）：relay 全量 `801 passed`；固件主机测试
+`VoiceRelayCodecTest` 51/51、`DeviceTwinTest` 36/36；`onepage_s3` 构建并烧录
+成功。
+
 ### Home matrix (all 2026-12-19 acoustic)
 
 | Phrase | Observed ASR | Action | Device activity |

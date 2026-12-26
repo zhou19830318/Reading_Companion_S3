@@ -14,6 +14,10 @@ class ReleaseJsonParser {
 
   void reset();
   void feed(const char* data, size_t len);
+  // Select a release asset by name. With an empty suffix the name must match
+  // `prefix` exactly (default: "firmware.bin"); otherwise it must start with
+  // `prefix` and end with `suffix` (e.g. "onepage-s3-firmware-" + ".bin").
+  void setFirmwareAssetMatcher(const char* prefix, const char* suffix = "");
 
   bool foundTag() const;
   bool foundFirmware() const;
@@ -48,6 +52,7 @@ class ReleaseJsonParser {
   static void sOnArrayEnd(void* ctx);
 
   void commitAsset();
+  bool matchesFirmwareAsset() const;
 
   StreamingJsonParser parser;
 
@@ -62,7 +67,9 @@ class ReleaseJsonParser {
   bool tagFound;
   bool firmwareFound;
 
-  char currentAssetName[32];
+  char assetPrefix[64];
+  char assetSuffix[16];
+  char currentAssetName[64];
   char currentAssetUrl[512];
   size_t currentAssetSize;
 };

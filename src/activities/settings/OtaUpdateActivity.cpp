@@ -34,6 +34,7 @@ void OtaUpdateActivity::onWifiSelectionComplete(const bool success) {
       RenderLock lock(*this);
       state = FAILED;
     }
+    requestUpdate();
     return;
   }
 
@@ -43,6 +44,7 @@ void OtaUpdateActivity::onWifiSelectionComplete(const bool success) {
       RenderLock lock(*this);
       state = NO_UPDATE;
     }
+    requestUpdate();
     return;
   }
 
@@ -50,6 +52,7 @@ void OtaUpdateActivity::onWifiSelectionComplete(const bool success) {
     RenderLock lock(*this);
     state = WAITING_CONFIRMATION;
   }
+  requestUpdate();
 }
 
 void OtaUpdateActivity::onEnter() {
@@ -95,8 +98,12 @@ void OtaUpdateActivity::render(RenderLock&&) {
 
   float updaterProgress = 0;
   if (state == UPDATE_IN_PROGRESS) {
-    LOG_DBG("OTA", "Update progress: %d / %d", updater.getProcessedSize(), updater.getTotalSize());
-    updaterProgress = static_cast<float>(updater.getProcessedSize()) / static_cast<float>(updater.getTotalSize());
+    const size_t processed = updater.getProcessedSize();
+    const size_t total = updater.getTotalSize();
+    LOG_DBG("OTA", "Update progress: %u / %u", static_cast<unsigned>(processed), static_cast<unsigned>(total));
+    updaterProgress = total > 0 ? static_cast<float>(processed) / static_cast<float>(total) : 0.0f;
+    if (updaterProgress < 0.0f) updaterProgress = 0.0f;
+    if (updaterProgress > 1.0f) updaterProgress = 1.0f;
     // Only update every 2% at the most
     if (static_cast<int>(updaterProgress * 50) == lastUpdaterPercentage / 2) {
       return;

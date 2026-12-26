@@ -264,6 +264,9 @@ _SETTING_INT_RANGE: dict[str, tuple[int, int]] = {
 }
 _SETTING_STRING_KEYS = frozenset({"koUsername", "koPassword", "koServerUrl"})
 _SETTING_KEYS = _SETTING_TOGGLE_KEYS | frozenset(_SETTING_ENUM_MAX) | frozenset(_SETTING_INT_RANGE) | _SETTING_STRING_KEYS
+# Credentials / sync-account settings are sensitive: a spoken or API request
+# must be explicitly confirmed before anything is sent to the device.
+SENSITIVE_SETTING_KEYS = frozenset({"koUsername", "koPassword", "koServerUrl"})
 
 
 def _require_token(value: Any, name: str, max_len: int) -> str:
@@ -507,8 +510,15 @@ TOOLS: dict[str, ToolSpec] = {
         "reader.toggle_auto_page_turn", "Toggle auto page turn (自动翻页（每分钟页数）).", reader=True
     ),
     "reader.take_screenshot": _menu_tool("reader.take_screenshot", "Take a screenshot (截图).", reader=True),
-    "reader.delete_cache": _menu_tool(
-        "reader.delete_cache", "Delete this book's cache and return home (删除书籍缓存).", reader=True
+    "reader.delete_cache": ToolSpec(
+        name="reader.delete_cache",
+        risk="L1",
+        description="Delete this book's cache and return home (删除书籍缓存).",
+        validator=_validate_empty,
+        mutating=True,
+        requires_confirmation=True,
+        requires_fresh_state=True,
+        default_expires_ms=8000,
     ),
     # Incremental UI/settings tools (firmware digital-twin control plane).
     "ui.list": ToolSpec(
@@ -598,6 +608,25 @@ def get_tool(action: str) -> ToolSpec:
     return spec
 
 
+def command_requires_confirmation(
+    action: str, params: Any, *, spec: ToolSpec | None = None
+) -> bool:
+    """Whether this action/params pair needs an explicit confirmation.
+
+    Static policy lives on ``ToolSpec.requires_confirmation``; sensitive
+    settings keys add a per-parameter check so the relay blocks them before
+    any device frame is queued.
+    """
+    spec = spec if spec is not None else get_tool(action)
+    if spec.requires_confirmation:
+        return True
+    return (
+        spec.name == "settings.set"
+        and isinstance(params, dict)
+        and params.get("key") in SENSITIVE_SETTING_KEYS
+    )
+
+
 def validate_command(
     action: str,
     params: Any,
@@ -618,8 +647,9 @@ def validate_command(
     if not isinstance(params, dict):
         raise ToolError(INVALID_PARAMS, "params must be an object")
     normalized = spec.validator(params)
+    need_confirm = command_requires_confirmation(action, normalized, spec=spec)
 
-    if spec.requires_confirmation and not confirmed:
+    if need_confirm and not confirmed:
         raise ToolError(CONFIRMATION_REQUIRED, "command requires explicit confirmation")
 
     if spec.requires_fresh_state:
@@ -655,7 +685,7 @@ def validate_command(
         "action": spec.name,
         "params": normalized,
         "risk": spec.risk,
-        "requires_confirmation": bool(spec.requires_confirmation),
+        "requires_confirmation": need_confirm,
         "default_expires_ms": expires,
         "mutating": spec.mutating,
         "emergency": spec.emergency,
