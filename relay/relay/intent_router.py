@@ -31,6 +31,7 @@ from .providers import make_llm_provider
 from .providers.base import LlmProvider, ProviderError
 from .tool_registry import ToolError
 from .transcript import sanitize_transcript
+from .ontology import candidate_actions, render_candidates, resolve_candidates
 from .voice_commands import (
     VoiceCommand,
     _SELECT_LABEL_IDS,
@@ -767,7 +768,7 @@ def _validate_live_preconditions(action: str, params: dict[str, Any], device: di
 
 
 def parse_intent_response(
-    raw: str, device: dict[str, Any] | None = None
+    raw: str, device: dict[str, Any] | None = None, *, allowed_actions: set[str] | None = None
 ) -> IntentDecision | None:
     """Validate the model's JSON decision into a safe IntentDecision."""
     payload = _extract_json(raw)
@@ -793,6 +794,10 @@ def parse_intent_response(
         return None
     steps: list[VoiceCommand] = []
     for raw_step in steps_raw:
+        if allowed_actions is not None and isinstance(raw_step, dict):
+            action = raw_step.get("action")
+            if action not in allowed_actions:
+                return None
         cmd = _validate_step(raw_step, device)
         if cmd is None:
             return None
@@ -906,7 +911,8 @@ class LlmIntentRouter:
             return None
         if parse_voice_plan(raw_text) is not None:
             return None  # exact fast path already owns this utterance
-        if not is_command_like(raw_text, self.settings.intent_router_max_chars):
+        candidates = resolve_candidates(raw_text, device)
+        if not candidates and not is_command_like(raw_text, self.settings.intent_router_max_chars):
             return None
 
         provider = self._make_provider()
@@ -915,7 +921,13 @@ class LlmIntentRouter:
             return None
 
         prompt = f"用户语音转写：{raw_text}"
-        system = _build_system_prompt(device) + _catalog_hint(book_titles or [])
+        candidate_text = render_candidates(candidates)
+        system = (
+            _build_system_prompt(device)
+            + _catalog_hint(book_titles or [])
+            + "\n\n本体候选动作（只能从这里选择 control action；如果候选不足或场景不匹配，返回 clarify）：\n"
+            + candidate_text
+        )
         try:
             raw, _usage = await asyncio.wait_for(
                 provider.stream(
@@ -937,7 +949,8 @@ class LlmIntentRouter:
             log.warning("intent router failed", extra={"error": type(exc).__name__})
             return None
 
-        decision = parse_intent_response(raw, device)
+        allowed_actions = set(candidate_actions(candidates)) if candidates else None
+        decision = parse_intent_response(raw, device, allowed_actions=allowed_actions)
         if decision is None:
             log.warning(
                 "intent router returned invalid plan",
